@@ -1,0 +1,9 @@
+PySide6-Essentials>=6.8,<7
+aiogram>=3.20,<4
+httpx>=0.28,<1
+PyJWT[crypto]>=2.10,<3
+pywin32>=308; sys_platform == 'win32'
+Pillow>=11
+pypdf>=5
+python-docx>=1.1
+faster-whisper>=1.2,<2

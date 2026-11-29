@@ -1,0 +1,74 @@
+import asyncio
+import concurrent.futures
+import logging
+import threading
+from logging.handlers import RotatingFileHandler
+from .auth import Auth
+from .inference import Inference
+from .bot import BridgeBot
+from .storage import Store, data_dir
+from .secrets import Vault
+
+
+class Runtime:
+    def __init__(self, notify):
+        path = data_dir()
+        self.store = Store(path / 'bridge.db')
+        self.vault = Vault(path / 'secrets.dpapi')
+        handler = RotatingFileHandler(path / 'events.log', maxBytes=1_000_000, backupCount=3, encoding='utf-8')
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+        logger = logging.getLogger('bridge')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        self.auth = Auth(self.store, self.vault)
+        self.inference = Inference(self.auth, self.store)
+        self.bot = BridgeBot(self.store, self.vault, self.auth, self.inference, notify)
+        self.bot_future = None
+
+    def submit(self, coroutine):
+        return asyncio.run_coroutine_threadsafe(coroutine, self.loop)
+
+    def start(self):
+        if self.bot_future and not self.bot_future.done():
+            raise ValueError('Бот уже запущен.')
+        self.bot_future = self.submit(self.bot.run())
+        return self.bot_future
+
+    def stop(self):
+        if self.bot_future:
+            self.bot_future.cancel()
+
+    def close(self):
+        async def shutdown():
+            tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            self.submit(shutdown()).result(10)
+        except (TimeoutError, concurrent.futures.CancelledError):
+            pass
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(3)
+
+
+def autostart(enabled):
+    import sys
+    import winreg
+    from pathlib import Path
+    executable = str(Path(sys.executable).resolve())
+    if getattr(sys, 'frozen', False):
+        command = f'"{executable}" --minimized'
+    else:
+        command = f'"{executable}" "{Path(__file__).resolve().parent.parent / "main.py"}" --minimized'
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Run', 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            winreg.SetValueEx(key, 'ChatGPTTelegramBridge', 0, winreg.REG_SZ, command)
+        else:
+            try:
+                winreg.DeleteValue(key, 'ChatGPTTelegramBridge')
+            except FileNotFoundError:
+                pass
