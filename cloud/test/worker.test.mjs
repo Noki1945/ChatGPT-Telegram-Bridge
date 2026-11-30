@@ -81,5 +81,10 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   assert.equal((await api('settings',{...settings,model:'test-model'})).status,200);
   const saved=await (await api('settings')).json();assert.equal(saved.model,'test-model');
   const dialogues=await (await api('dialogs')).json();assert(dialogues.dialogs.length>0);assert(dialogues.dialogs.every(d=>d.model==='test-model'&&d.effort===''));
+  let state=await (await api('status')).json();assert.equal(state.cloud_ready,true);assert.equal(state.route,'cloud');
+  await desktop('heartbeat');state=await (await api('status')).json();assert.equal(state.route,'desktop');assert(state.heartbeat_age_ms<15000);
+  assert.equal((await mf.dispatchFetch('https://test/admin/status')).status,401);
+  await db.prepare("UPDATE settings SET value=? WHERE key='desktop_last'").bind(JSON.stringify(Date.now()-16000)).run();
+  state=await (await api('status')).json();assert.equal(state.route,'cloud');assert.equal(state.cloud_ready,true);
  }finally{await mf.dispose();}
 });

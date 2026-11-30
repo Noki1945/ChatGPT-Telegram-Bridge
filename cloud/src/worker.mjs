@@ -251,6 +251,18 @@ export default {
   async fetch(request,env){
     const url=new URL(request.url);
     if(url.pathname==='/health'&&request.method==='GET')return json({ok:true,mode:'cloud-webhook',configured:!!(await config(env)).ready});
+    if(url.pathname==='/admin/status'&&request.method==='GET'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      const c=await config(env),credentials=await q(env,'SELECT id FROM credentials WHERE id=1').first();
+      const ready=!!(c.ready&&credentials&&env.TELEGRAM_TOKEN&&env.WEBHOOK_SECRET&&env.CREDENTIAL_KEY&&env.JOBS);
+      const age=c.desktop_last?Math.max(0,Date.now()-Number(c.desktop_last)):null;
+      const desktop=ready&&age!==null&&age<15000;
+      const running=await q(env,"SELECT COUNT(*) AS n FROM inbox WHERE status='running'").first();
+      const claimed=await q(env,"SELECT COUNT(*) AS n FROM desktop_jobs WHERE state IN ('ready','claimed')").first();
+      const pending=await q(env,"SELECT COUNT(*) AS n FROM inbox WHERE status='pending'").first();
+      return json({cloud_ready:ready,route:ready?(desktop?'desktop':'cloud'):'unavailable',heartbeat_age_ms:age,
+        running:running.n,desktop_jobs:claimed.n,pending:pending.n,model:c.model||'',effort:c.effort||'low',web:!!c.web});
+    }
     if(url.pathname.startsWith('/desktop/')){
       if(!env.DESKTOP_SECRET||request.method!=='POST'||request.headers.get('Authorization')!=='Bearer '+env.DESKTOP_SECRET)return json({error:'Unauthorized'},401);
       const c=await config(env);if(!c.ready)return json({error:'Not ready'},503);

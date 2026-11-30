@@ -1,7 +1,8 @@
 """Desktop-first control panel for the shared installation."""
 import asyncio
 import httpx
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, QSize, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap, QIcon
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QLineEdit, QTextEdit, QComboBox, QCheckBox,
     QFormLayout, QMessageBox, QSystemTrayIcon, QMenu, QTabWidget, QScrollArea,
@@ -22,11 +23,19 @@ class CloudWindow(QMainWindow):
         self.quitting = False
         self.models = []
         self.settings_loaded = False
+        self.status_pending = False
         self.selected_model = self.store.get('model', '')
         self.selected_effort = 'low'
         self.setWindowTitle('ChatGPT Telegram Bridge — управление серверами')
-        self.setWindowIcon(icon()); self.resize(1060, 780)
-        self.servers = QTabWidget(); self.setCentralWidget(self.servers)
+        self.setWindowIcon(icon()); self.resize(1120, 860)
+        root = QWidget(); root_layout = QVBoxLayout(root); root_layout.setContentsMargins(22, 20, 22, 16); root_layout.setSpacing(16); self.setCentralWidget(root)
+        heading = QLabel('ChatGPT Telegram Bridge'); heading.setObjectName('title'); root_layout.addWidget(heading)
+        subtitle = QLabel('Компьютер в приоритете · автоматический резерв · общие настройки'); subtitle.setObjectName('muted'); root_layout.addWidget(subtitle)
+        cards = QHBoxLayout(); cards.setSpacing(12); root_layout.addLayout(cards)
+        self.route_card = self.card(cards, 'ОБРАБОТКА', 'Проверяю серверы…')
+        self.heartbeat_card = self.card(cards, 'СВЯЗЬ С КОМПЬЮТЕРОМ', 'Нет подтверждения')
+        self.cloud_card = self.card(cards, 'ОБЛАЧНЫЙ РЕЗЕРВ', 'Проверяю готовность…')
+        self.servers = QTabWidget(); self.servers.setIconSize(QSize(14,14)); root_layout.addWidget(self.servers, 1)
         self.tabs = QTabWidget(); self.servers.addTab(self.tabs, 'Сервер на компьютере')
         home = self.page('Сервер на компьютере')
         title = QLabel('Основной сервер — этот компьютер'); title.setObjectName('title'); home.addWidget(title)
@@ -55,15 +64,19 @@ class CloudWindow(QMainWindow):
         settings = self.page('Настройки')
         settings.addWidget(QLabel('Общая инструкция для каждого диалога'))
         self.prompt = QTextEdit(); self.prompt.setMinimumHeight(180); settings.addWidget(self.prompt)
+        self.prompt.setToolTip('Эта инструкция добавляется к каждому запросу на обоих серверах. История разных диалогов остаётся раздельной.')
         self.web = QCheckBox('Разрешить поиск в интернете'); settings.addWidget(self.web)
         self.button(settings, 'Сохранить общую инструкцию и модель', self.save_settings)
         form = QFormLayout(); settings.addLayout(form)
         self.budget = QLineEdit('20'); self.members = QLineEdit(); self.members.setPlaceholderText('Необязательно: User ID через запятую')
         form.addRow('Сообщений участнику в сутки', self.budget); form.addRow('Дополнительные пользователи без лимита', self.members)
+        self.members.setToolTip('Числовые Telegram User ID через запятую. Владелец уже освобождён от лимита, добавлять его сюда не нужно.')
+        self.budget.setToolTip('Общий для всех диалогов лимит каждого участника. Счётчик сохраняется при переключении серверов.')
         self.label(settings, 'Владелец освобождён от лимита. Новые участники получают лимит автоматически. Сброс — в 00:00 МСК. Команды не считаются; принятый к генерации запрос учитывается даже при ошибке или отмене.')
         self.button(settings, 'Сохранить дневные лимиты', self.save_quota)
         self.startup = QCheckBox('Запускать приложение при входе в Windows'); self.startup.setChecked(self.store.get('startup', False)); settings.addWidget(self.startup)
         self.startup.toggled.connect(self.set_startup); settings.addStretch()
+        self.label(settings, 'ВОЗМОЖНОСТИ ОБОИХ СЕРВЕРОВ\n• Интернет: поиск и чтение доступных публичных страниц, если переключатель включён.\n• Входящие: фото, PDF и TXT до 512 КБ на файл.\n• Ответы: текст, моноширинные таблицы, простые PNG-схемы по прямой просьбе.\n• Художественная генерация изображений, голосовые, DOCX и отправка произвольных файлов пока не подключены.')
 
         reserve = self.page('Облачный резерв')
         self.label(reserve, 'Приоритет компьютера включён постоянно. Проверка связи — каждые 5 секунд; после трёх пропусков новые запросы выполняются в облаке. Telegram и история используют общий облачный маршрутизатор, поэтому доступ к Cloudflare нужен и компьютеру.')
@@ -82,14 +95,33 @@ class CloudWindow(QMainWindow):
         self.effort.currentIndexChanged.connect(lambda i: self.cloud_effort.setCurrentIndex(i))
         self.button(cloud_content, 'Сохранить общую модель и усилие', self.save_settings)
         self.button(cloud_content, 'Общие инструкции, интернет и пользователи', self.open_shared_settings)
+        self.model.setToolTip('Модель для новых диалогов. Чтобы изменить существующие, отметьте флажок применения ко всем диалогам перед сохранением.')
+        self.effort.setToolTip('Доступные уровни берутся из каталога выбранной модели. low — минимальное усилие для GPT-6.1 Sol.')
         self.store.set('theme', 0)
         Window.apply_theme(self)
+        self.setStyleSheet(self.styleSheet()+'''
+        QTabWidget::pane { border: 1px solid #29394e; border-radius: 12px; background: #10151f; }
+        QTabBar::tab { background: #151e2d; color: #aab9cc; padding: 12px 20px; margin-right: 5px; border: 1px solid #28384d; border-radius: 8px; }
+        QTabBar::tab:selected { background: #223a60; color: #f2f7ff; border-color: #4e83cf; }
+        QTabBar::tab:hover { background: #24334a; }
+        QScrollArea { border: none; }
+        QLabel#statusCard { background: #182333; border: 1px solid #2c405b; border-radius: 12px; padding: 14px 18px; min-height: 44px; }
+        QHeaderView::section { background: #22334d; color: #dce8fa; border: none; padding: 9px; }
+        QTableWidget { gridline-color: #2b3b50; alternate-background-color: #172132; }
+        QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid #627690; border-radius: 4px; background: #182333; }
+        QCheckBox::indicator:checked { background: #568ef0; border-color: #93bbff; }
+        QStatusBar { color: #aebed3; }
+        ''')
+        self.table.setAlternatingRowColors(True)
+        self.unknown_status()
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         menu = QMenu(); menu.addAction('Открыть настройки сервера', self.showNormal); menu.addAction('Выход', self.quit)
         self.tray.setContextMenu(menu); self.tray.show()
         self.tray.activated.connect(lambda reason: self.showNormal() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
         self.dispatch(self.request('/admin/settings'), 'load')
         self.load_models(); self.load_dialogs()
+        self.health_timer = QTimer(self); self.health_timer.timeout.connect(self.poll_status); self.health_timer.start(5000)
+        self.poll_status()
         QTimer.singleShot(500, self.start)
 
     def page(self, title):
@@ -106,9 +138,46 @@ class CloudWindow(QMainWindow):
     def button(layout, title, callback):
         button = QPushButton(title); button.clicked.connect(callback); layout.addWidget(button)
 
+    @staticmethod
+    def card(layout, title, value):
+        label = QLabel(title+'\n'+value); label.setObjectName('statusCard'); label.setWordWrap(True); layout.addWidget(label, 1); return label
+
+    @staticmethod
+    def dot(color):
+        pix = QPixmap(14,14); pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix); painter.setRenderHint(QPainter.RenderHint.Antialiasing); painter.setPen(QColor(color)); painter.setBrush(QColor(color)); painter.drawEllipse(2,2,10,10); painter.end()
+        return QIcon(pix)
+
+    def poll_status(self):
+        if self.status_pending or self.quitting: return
+        self.status_pending = True; self.dispatch(self.request('/admin/status'), 'status')
+
+    def unknown_status(self):
+        for index, title in enumerate(['Компьютер','Облако']):
+            self.servers.setTabIcon(index,self.dot('#8390a4')); self.servers.setTabText(index,title+' · нет подтверждения')
+            self.servers.setTabToolTip(index,'Состояние не подтверждено. Проверка повторяется каждые 5 секунд.')
+        self.route_card.setText('ОБРАБОТКА\nСостояние не подтверждено')
+        self.heartbeat_card.setText('СВЯЗЬ С КОМПЬЮТЕРОМ\nОжидаю данные сервера')
+        self.cloud_card.setText('ОБЛАЧНЫЙ РЕЗЕРВ\nСвязь не подтверждена')
+
+    def render_status(self, value):
+        route = value['route']; ready = value['cloud_ready']; age = value['heartbeat_age_ms']
+        desktop = route == 'desktop'; cloud = route == 'cloud'
+        pc_title = 'Компьютер · активен' if desktop else 'Компьютер · неактивен'
+        cloud_title = 'Облако · активно' if cloud else 'Облако · резерв готов' if ready else 'Облако · не готово'
+        for index,title,color in [(0,pc_title,'#42d992' if desktop else '#8390a4'),(1,cloud_title,'#42d992' if cloud else '#f4c55c' if ready else '#f0737b')]:
+            self.servers.setTabText(index,title); self.servers.setTabIcon(index,self.dot(color))
+        self.servers.setTabToolTip(0,'Зелёный: выбран для новых запросов. Последний heartbeat моложе 15 секунд.' if desktop else 'Нет свежего heartbeat; новые запросы направляются в резерв.')
+        self.servers.setTabToolTip(1,'Зелёный — активный обработчик; жёлтый — доступен и настроен, но компьютер имеет приоритет. Готовность не измеряет остаток подписки.')
+        active = 'Компьютер' if desktop else 'Облачный сервер' if cloud else 'Нет готового сервера'
+        self.route_card.setText('НОВЫЕ ЗАПРОСЫ\n'+active+f" · в очереди: {value['pending']}")
+        self.heartbeat_card.setText('ПОСЛЕДНИЙ СИГНАЛ\n'+(f'{age/1000:.0f} с назад · порог 15 с' if age is not None else 'Компьютер ещё не подключался'))
+        self.cloud_card.setText('ОБЛАЧНЫЙ СЕРВЕР\n'+('Обрабатывает запросы' if cloud else 'Готов к переключению' if ready else 'Не настроен'))
+        self.statusBar().showMessage(f"Настройки общие · {value['model']} · {value['effort']} · интернет: {'включён' if value['web'] else 'выключен'} · задач в обработке: {value['running']}")
+
     async def request(self, path, payload=None):
         connection = self.runtime.vault.get('cloud:connection')
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with httpx.AsyncClient(timeout=4 if path == '/admin/status' else 20) as client:
             args = {'headers': {'Authorization': 'Bearer ' + self.runtime.vault.get('cloud:admin_secret')}}
             url = connection['url'].rstrip('/') + path
             response = await (client.get(url, **args) if payload is None else client.post(url, json=payload, **args))
@@ -144,7 +213,9 @@ class CloudWindow(QMainWindow):
     def finished(self, future, name):
         try:
             value = future.result()
-            if name == 'load':
+            if name == 'status':
+                self.status_pending = False; self.render_status(value)
+            elif name == 'load':
                 self.budget.setText(str(value.get('daily_messages', 20)))
                 self.members.setText(', '.join(str(x) for x in value.get('unlimited_users', [])))
                 self.prompt.setPlainText(value.get('global_prompt', '')); self.web.setChecked(value.get('web', False))
@@ -168,7 +239,10 @@ class CloudWindow(QMainWindow):
                 self.notice.setText('Настройки сохранены для компьютера и облачного резерва.'); self.load_dialogs()
                 QMessageBox.information(self, 'Сохранено', 'Настройки сохранены для компьютера и резерва.')
         except Exception:
-            if name != 'agent':
+            if name == 'status':
+                self.status_pending = False; self.unknown_status()
+                self.statusBar().showMessage('Нет подтверждения состояния серверов. Проверка повторяется каждые 5 секунд.')
+            elif name != 'agent':
                 self.notice.setText('Не удалось выполнить запрос. Проверьте связь с облаком и повторите обновление.')
 
     def start(self):
