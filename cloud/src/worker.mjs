@@ -3,6 +3,7 @@ import {dayKey,messageLimit,validQuota} from './quota.mjs';
 import {extractDiagram} from './diagram.mjs';
 import {recordUser,attribute,creator,historyCommand,indexLegacy} from './history.mjs';
 import {schoolQuery,searchTool} from './education.mjs';
+import {formatAnswer} from './answer_style.mjs';
 class PublicError extends Error {}
 const API='https://api.openai.com/v1';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
@@ -239,8 +240,9 @@ async function process(env,messages,c,job){
   const result=await infer(env,c,await dialog(env,did,chat,account),[...context(history,budget),{role:'user',content:parts}],job);
   const total=result.usage?.total_tokens;
   if(Number.isSafeInteger(total)&&total>=0)await q(env,'INSERT OR IGNORE INTO usage VALUES(?,?,?,?,0)',job,m.from.id,day,total).run();
-  await append(env,did,'assistant',result.text,m,job);
-  const rendered=extractDiagram(result.text);await send(env,m,`#${did}\n${rendered.text}`,did);
+  const answer=formatAnswer(result.text,text)||'Ответ не содержит текста. Уточните вопрос.';
+  await append(env,did,'assistant',answer,m,job);
+  const rendered=extractDiagram(answer);await send(env,m,`#${did}\n${rendered.text}`,did);
   if(rendered.png){
     const form=new FormData();form.set('chat_id',String(m.chat.id));form.set('photo',new Blob([rendered.png],{type:'image/png'}),'diagram.png');form.set('caption',`#${did} Схема`);
     if(m.message_thread_id)form.set('message_thread_id',String(m.message_thread_id));
