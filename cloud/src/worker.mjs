@@ -1,5 +1,6 @@
 import {HELP,allowed,command,normalize,split,levels,effort,instructions,cite,context,b64,encrypt,decrypt} from './core.mjs';
 import {dayKey,messageLimit,validQuota} from './quota.mjs';
+import {extractDiagram} from './diagram.mjs';
 class PublicError extends Error {}
 const API='https://api.openai.com/v1';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
@@ -16,8 +17,11 @@ async function telegram(env,method,params){
   }
 }
 async function send(env,msg,text,did){
-  for(const part of split(text)){
-    const p={chat_id:msg.chat.id,text:part,reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}};
+  const table=text.includes('```'),formatted=table?text.replace(/```[a-z]*\n?/g,''):text;
+  for(const part of split(formatted)){
+    const clean=part;
+    const p={chat_id:msg.chat.id,text:clean,reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}};
+    if(table&&clean)p.entities=[{type:'pre',offset:0,length:clean.length}];
     if(msg.message_thread_id)p.message_thread_id=msg.message_thread_id;
     const out=await telegram(env,'sendMessage',p);
     if(did)await q(env,'INSERT OR REPLACE INTO links VALUES(?,?,?)',msg.chat.id,out.message_id,did).run();
@@ -217,7 +221,16 @@ async function process(env,messages,c,job){
   const result=await infer(env,c,await dialog(env,did,chat,account),[...context(history,budget),{role:'user',content:parts}],job);
   const total=result.usage?.total_tokens;
   if(Number.isSafeInteger(total)&&total>=0)await q(env,'INSERT OR IGNORE INTO usage VALUES(?,?,?,?,0)',job,m.from.id,day,total).run();
-  await append(env,did,'assistant',result.text);await send(env,m,`#${did}\n${result.text}`,did);
+  await append(env,did,'assistant',result.text);
+  const rendered=extractDiagram(result.text);await send(env,m,`#${did}\n${rendered.text}`,did);
+  if(rendered.png){
+    const form=new FormData();form.set('chat_id',String(m.chat.id));form.set('photo',new Blob([rendered.png],{type:'image/png'}),'diagram.png');form.set('caption',`#${did} Схема`);
+    if(m.message_thread_id)form.set('message_thread_id',String(m.message_thread_id));
+    form.set('reply_parameters',JSON.stringify({message_id:m.message_id,allow_sending_without_reply:true}));
+    const response=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendPhoto`,{method:'POST',body:form});
+    const out=await response.json();if(!out.ok)throw new PublicError('Текст отправлен, но Telegram не принял PNG-схему.');
+    await q(env,'INSERT OR REPLACE INTO links VALUES(?,?,?)',m.chat.id,out.result.message_id,did).run();
+  }
 }
 async function bootstrap(env,payload){
   if((await config(env)).ready)throw new PublicError('Already initialized');
@@ -268,15 +281,32 @@ export default {
     }
     if(url.pathname==='/admin/settings'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
-      const keys=['daily_messages','unlimited_users','global_prompt','effort','web'];
+      const keys=['daily_messages','unlimited_users','global_prompt','effort','web','model'];
       if(request.method==='GET'){
         const c=await config(env);return json(Object.fromEntries(keys.filter(k=>k in c).map(k=>[k,c[k]])));
       }
       if(request.method==='POST'){
         const p=await request.json();
         if(typeof p.global_prompt!=='string'||p.global_prompt.length>20000||!['low','medium','high','xhigh','max','ultra'].includes(p.effort)||typeof p.web!=='boolean')return json({error:'Invalid settings'},400);
+        if(p.model!==undefined){
+          const catalog=(await config(env)).model_catalog||[];
+          if(!catalog.some(m=>m.slug===p.model))return json({error:'Refresh model catalog first'},400);
+          await setting(env,'model',p.model);
+          if(p.apply_dialogs===true)await q(env,"UPDATE dialogs SET model=?,effort='' WHERE account=?",p.model,(await config(env)).account).run();
+        }
         for(const k of ['global_prompt','effort','web'])await setting(env,k,p[k]);return json({ok:true});
       }
+    }
+    if(url.pathname==='/admin/models'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      if(request.method==='POST'){
+        await setting(env,'catalog_state','pending');await env.JOBS.send({catalog:true});return json({ok:true});
+      }
+      const c=await config(env);return json({state:c.catalog_state||'empty',models:c.model_catalog||[]});
+    }
+    if(url.pathname==='/admin/dialogs'&&request.method==='GET'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      const c=await config(env),rows=await q(env,'SELECT id,title,model,effort,chat FROM dialogs WHERE account=? ORDER BY id DESC LIMIT 200',c.account).all();return json({dialogs:rows.results});
     }
     if(url.pathname==='/admin/probe'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
@@ -308,6 +338,11 @@ export default {
   },
   async queue(batch,env){
     for(const item of batch.messages){
+      if(item.body.catalog){
+        try{await setting(env,'model_catalog',(await models(env)).map(m=>({slug:m.slug,display_name:m.display_name,supported_reasoning_levels:m.supported_reasoning_levels,default_reasoning_level:m.default_reasoning_level})));await setting(env,'catalog_state','done');}
+        catch{await setting(env,'catalog_state','failed');}
+        item.ack();continue;
+      }
       if(item.body.probe){
         try{
           const c=await config(env),answer=await infer(env,c,{model:c.model,effort:'low',watch:1},[{role:'user',content:'Ответь одним словом: работает'}],item.body.id);

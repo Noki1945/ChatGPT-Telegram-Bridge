@@ -17,6 +17,7 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
    if(url.pathname.endsWith('/models'))return Response.json({models:[{slug:'test-model',visibility:'list',supported_reasoning_levels:[{effort:'low'}]}]});
    if(url.pathname.endsWith('/responses'))return new Response('data: '+JSON.stringify({type:'response.output_text.delta',delta:'ok'})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{total_tokens:3},output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n');
    if(url.pathname.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:123}});
+   if(url.pathname.endsWith('/sendPhoto'))return Response.json({ok:true,result:{message_id:124}});
    return Response.json({error:'unexpected mock request'}, {status:400});
   }}));
  try{
@@ -51,9 +52,10 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   assert.equal(row.state,'ready');assert(!row.spec.includes('test-access'));
   const claim=await desktop('claim',{id:2});assert.equal(claim.status,200);assert.equal((await claim.json()).access,'test-access');
   assert.equal((await desktop('claim',{id:2})).status,409);
-  assert.equal((await desktop('result',{id:2,result:{text:'desktop response',usage:{total_tokens:3}}})).status,200);
+  assert.equal((await desktop('result',{id:2,result:{text:'desktop response\n```diagram\n{"nodes":[{"id":"A","label":"PC"}],"edges":[]}\n```',usage:{total_tokens:3}}})).status,200);
   for(let i=0;i<100;i++){row=await db.prepare('SELECT * FROM inbox WHERE id=2').first();if(row.status==='done')break;await new Promise(r=>setTimeout(r,50));}
   assert.equal(row.status,'done');assert.equal(requests.filter(r=>r.url.endsWith('/responses')).length,1);
+  assert.equal(requests.filter(r=>r.url.endsWith('/sendPhoto')).length,1);
   await db.prepare("UPDATE settings SET value='0' WHERE key='desktop_last'").run();
   update.update_id=3;await post();
   for(let i=0;i<100;i++){row=await db.prepare('SELECT * FROM inbox WHERE id=3').first();if(row.status==='failed')break;await new Promise(r=>setTimeout(r,50));}
@@ -69,5 +71,15 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   for(let i=0;i<100;i++){row=await db.prepare('SELECT * FROM inbox WHERE id=6').first();if(row.status==='done')break;await new Promise(r=>setTimeout(r,50));}
   assert.equal(row.status,'done');assert.equal(requests.filter(r=>r.url.endsWith('/responses')).length,3);
   assert.match(requests.filter(r=>r.url.endsWith('/sendMessage')).at(-1).body.text,/2\/2/);
+  const api=(path,body)=>mf.dispatchFetch('https://test/admin/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer test-admin'},body:body===undefined?undefined:JSON.stringify(body)});
+  assert.equal((await api('models',{})).status,200);
+  let catalog;
+  for(let i=0;i<100;i++){catalog=await (await api('models')).json();if(catalog.state==='done')break;await new Promise(r=>setTimeout(r,50));}
+  assert.equal(catalog.models[0].slug,'test-model');
+  const settings={model:'invalid',global_prompt:'shared',effort:'low',web:true,apply_dialogs:true};
+  assert.equal((await api('settings',settings)).status,400);
+  assert.equal((await api('settings',{...settings,model:'test-model'})).status,200);
+  const saved=await (await api('settings')).json();assert.equal(saved.model,'test-model');
+  const dialogues=await (await api('dialogs')).json();assert(dialogues.dialogs.length>0);assert(dialogues.dialogs.every(d=>d.model==='test-model'&&d.effort===''));
  }finally{await mf.dispose();}
 });
