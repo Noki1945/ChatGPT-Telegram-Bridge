@@ -1,5 +1,5 @@
 export function sourcesRequested(request){
- if(/(?:без\s+(?:всяких\s+)?|не\s+(?:добавляй|присылай|показывай|давай)\s+)(?:ссыл|источник)/iu.test(request))return false;
+ if(/(?:без\s+(?:всяких\s+)?|не\s+(?:добавляй|присылай|показывай|давай|пихай|нужны|нужно|нужна|нужен|надо)\s+)(?:ссыл|источник)|(?:перестань|прекрати|убери).{0,25}(?:ссыл|источник)/iu.test(request))return false;
  return /источник|ссылк|\burl\b|адрес.{0,15}сайт|откуда|где.{0,20}наш[её]л/iu.test(request);
 }
 export function formatAnswer(text,request){

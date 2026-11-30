@@ -8,6 +8,7 @@ test('ordinary calculations do not acquire source URLs',()=>{
 });
 test('explicit source requests keep links; code examples are preserved',()=>{
  assert(sourcesRequested('Дай ссылку на источник'));assert(!sourcesRequested('Ответь без ссылок'));
+ assert(!sourcesRequested('Мне не нужны ссылки'));assert(!sourcesRequested('Перестань добавлять ссылки'));
  assert.equal(formatAnswer('Источник: https://example.org','Покажи источники'),'Источник: https://example.org');
  assert.equal(formatAnswer('```python\nurl = "https://example.org"\n```','Напиши код'),'```python\nurl = "https://example.org"\n```');
 });
