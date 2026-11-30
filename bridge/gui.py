@@ -148,6 +148,7 @@ class Window(QMainWindow):
         self.button(row, 'Остановить', self.runtime.stop)
         layout.addLayout(row)
         self.button(layout, 'Проверить ChatGPT тестовым запросом', self.test_inference)
+        self.button(layout, 'Проверить доступ к интернету', self.test_web)
         layout.addStretch()
         note = QLabel('История хранится локально и не синхронизируется с ChatGPT.\nЗапросы используют общий лимит вашей подписки.')
         note.setObjectName('muted')
@@ -374,6 +375,21 @@ class Window(QMainWindow):
         self.dialog_list.clear()
         for d in self.dialog_rows:
             self.dialog_list.addItem(f"#{d['id']}  {d['title']}")
+
+    def test_web(self):
+        async def run():
+            model = self.store.get('model', '')
+            if not model:
+                raise ValueError('Сначала выберите модель.')
+            models = await self.runtime.inference.models(cached=True)
+            from .commands import resolve_effort
+            effort = resolve_effort(next((m for m in models if m['slug'] == model), {}), self.store.get('effort', 'low'))
+            answer = ''
+            async for part in self.runtime.inference.generate(model, [{'role': 'user', 'content': 'Используй web_search: открой https://www.python.org/ и кратко назови заголовок страницы со ссылкой на источник.'}], effort=effort, web=True):
+                answer += part
+            status = 'Вызов веб-поиска подтверждён.' if self.runtime.inference.last_web_used else 'Запрос завершён, но сервер не подтвердил вызов web_search.'
+            return status + '\n\n' + answer
+        self.dispatch(run(), 'test')
 
     def selected_dialog(self):
         row = self.dialog_list.currentRow()

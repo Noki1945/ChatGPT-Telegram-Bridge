@@ -408,3 +408,24 @@ async def test_global_instructions_in_every_request_without_merging_history(stor
         assert not any(tool['type'] == 'image_generation' for tool in request.get('tools', []))
     assert requests[0]['input'] == [{'role': 'user', 'content': 'Диалог А'}]
     assert requests[1]['input'] == [{'role': 'user', 'content': 'Диалог Б'}]
+
+
+@pytest.mark.asyncio
+async def test_web_tool_and_clickable_citations(monkeypatch):
+    import httpx
+    real_client = httpx.AsyncClient
+    captured = []
+    def handler(request):
+        captured.append(json.loads(request.content))
+        result = {'type': 'response.completed', 'response': {'output': [
+            {'type': 'web_search_call', 'status': 'completed'},
+            {'type': 'message', 'content': [{'text': 'Fact [1]', 'annotations': [
+                {'type': 'url_citation', 'url': 'https://example.org/', 'start_index': 5, 'end_index': 8}]}]}]}}
+        return httpx.Response(200, text='data: ' + json.dumps({'type': 'response.output_text.delta', 'delta': 'Fact [1]'}) + '\n\ndata: ' + json.dumps(result) + '\n\n')
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(handler)))
+    provider = Inference(FakeAuth())
+    answer = ''.join([s async for s in provider.generate('catalog-model', [], web=True)])
+    assert captured[0]['tools'] == [{'type': 'web_search'}]
+    assert provider.last_web_used
+    assert answer == 'Fact  (https://example.org/)'
+    assert '[1]' not in answer
