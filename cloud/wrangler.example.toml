@@ -15,7 +15,7 @@ queue = "chatgpt-telegram-bridge"
 [[queues.consumers]]
 queue = "chatgpt-telegram-bridge"
 max_batch_size = 1
-max_batch_timeout = 1
+max_batch_timeout = 0
 max_concurrency = 1
 max_retries = 2
 

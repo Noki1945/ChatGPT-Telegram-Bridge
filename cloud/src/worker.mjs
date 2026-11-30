@@ -1,6 +1,8 @@
 import {HELP,allowed,command,normalize,split,levels,effort,instructions,cite,context,b64,encrypt,decrypt} from './core.mjs';
 import {dayKey,messageLimit,validQuota} from './quota.mjs';
 import {extractDiagram} from './diagram.mjs';
+import {recordUser,attribute,creator,historyCommand,indexLegacy} from './history.mjs';
+import {schoolQuery,searchTool} from './education.mjs';
 class PublicError extends Error {}
 const API='https://api.openai.com/v1';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
@@ -8,6 +10,11 @@ const q=(env,sql,...args)=>env.DB.prepare(sql).bind(...args);
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function config(env){const {results}=await q(env,'SELECT key,value FROM settings').all();return Object.fromEntries(results.map(r=>[r.key,JSON.parse(r.value)]));}
 async function setting(env,key,value){await q(env,'INSERT OR REPLACE INTO settings VALUES(?,?)',key,JSON.stringify(value)).run();}
+async function recoverStale(env){
+  // Consumers cannot run longer than 15 minutes. Never replay an uncertain request.
+  await q(env,"UPDATE inbox SET status='interrupted',cancelled=1 WHERE status='running' AND COALESCE((SELECT started_ms FROM job_metrics WHERE job=inbox.id),unixepoch(created)*1000)<(unixepoch('now')-1200)*1000").run();
+  await q(env,"DELETE FROM desktop_jobs WHERE id IN (SELECT id FROM inbox WHERE status='interrupted')").run();
+}
 async function telegram(env,method,params){
   for(let attempt=0;attempt<3;attempt++){
     const r=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)});
@@ -45,8 +52,9 @@ async function token(env){
   return record.access_token;
 }
 let catalogCache;
-async function models(env){
-  if(catalogCache&&Date.now()-catalogCache.time<60000)return catalogCache.models;
+async function models(env,force=false){
+  if(!force&&catalogCache&&Date.now()-catalogCache.time<60000)return catalogCache.models;
+  if(!force){const c=await config(env);if(c.model_catalog?.length&&Date.now()-Number(c.catalog_at||0)<300000)return c.model_catalog;}
   const r=await fetch(API+'/models',{headers:{Authorization:'Bearer '+await token(env)}});
   if(!r.ok)throw new PublicError(`Каталог моделей HTTP ${r.status}`);
   const data=await r.json();const result=(data.models||[]).filter(m=>m.visibility==='list');
@@ -61,12 +69,14 @@ async function infer(env,c,d,history,job){
   const model=(await models(env)).find(m=>m.slug===d.model);if(!model)throw new PublicError('Выберите доступную модель через /m.');
   const body={model:d.model,input:history,store:false,stream:true,instructions:instructions(c,d)};
   const value=effort(model,d.effort||c.effort||'low');if(value)body.reasoning={effort:value};
-  if(c.web)body.tools=[{type:'web_search'}];
+  const latest=history.at(-1)?.content;
+  const query=typeof latest==='string'?latest:(latest||[]).filter(p=>p.type==='input_text').map(p=>p.text).join('\n');
+  if(c.web){body.tools=[searchTool(query)];if(schoolQuery(query))body.tool_choice='required';}
   const access=await token(env);
-  const delegated=await desktopInference(env,body,access,job);
-  if(delegated)return delegated;
+  const delegated=c.probe_cloud?null:await desktopInference(env,body,access,job);
+  if(delegated){if(schoolQuery(query)&&c.web&&!delegated.web_used)throw new PublicError('Поиск не подтверждён инструментом. Я не буду утверждать, что проверил учебные сайты.');return delegated;}
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),720000);
-  let lastCheck=0,buffer='',text='',complete=false,finalText='',usage;
+  let lastCheck=0,buffer='',text='',complete=false,finalText='',usage,firstToken=null,webUsed=false;const started=Date.now();
   try{
     const r=await fetch(API+'/responses',{method:'POST',signal:controller.signal,headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},body:JSON.stringify(body)});
     if(!r.ok){const error=await r.json().catch(()=>({}));throw new PublicError(openAIError(error.error?.code,r.status));}
@@ -80,24 +90,27 @@ async function infer(env,c,d,history,job){
         const block=buffer.slice(0,index);buffer=buffer.slice(index+2);
         const raw=block.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\n');
         if(!raw||raw==='[DONE]')continue;const event=JSON.parse(raw);
-        if(event.type==='response.output_text.delta')text+=event.delta;
+        if(event.type?.includes('web_search_call')||event.item?.type==='web_search_call')webUsed=true;
+        if(event.type==='response.output_text.delta'){if(firstToken===null&&event.delta)firstToken=Date.now()-started;text+=event.delta;}
         if(['response.failed','response.incomplete','error'].includes(event.type))throw new PublicError(openAIError(event.response?.error?.code||event.error?.code||event.type));
         if(event.type==='response.completed'){
           complete=true;
           usage=event.response?.usage;
+          if(event.response?.output?.some(o=>o.type==='web_search_call'))webUsed=true;
           finalText=(event.response?.output||[]).flatMap(o=>o.content||[]).filter(x=>x.type==='output_text').map(x=>cite(x.text||'',x.annotations)).join('\n');
         }
       }
     }
     if(!complete)throw new PublicError('Поток прерван до завершения. Повторите запрос вручную.');
     if(!(finalText||text).trim())throw new PublicError('Модель не вернула текст.');
-    return {text:finalText||text,usage};
+    if(schoolQuery(query)&&c.web&&!webUsed)throw new PublicError('Поиск не подтверждён инструментом. Я не буду утверждать, что проверил учебные сайты.');
+    return {text:finalText||text,usage,web_used:webUsed,timing:{first_token_ms:firstToken,inference_ms:Date.now()-started}};
   }finally{clearTimeout(timer);controller.abort();}
 }
 async function desktopInference(env,body,access,job){
-  const alive=async()=>Date.now()-Number((await config(env)).desktop_last||0)<15000;
+  const alive=async()=>Date.now()-Number(JSON.parse((await q(env,"SELECT value FROM settings WHERE key='desktop_last'").first())?.value||'0'))<15000;
   if(!env.DESKTOP_SECRET||!await alive())return null;
-  await q(env,"INSERT INTO desktop_jobs(id,state,spec) VALUES(?,'ready',?)",job,await encrypt({body,access},env.CREDENTIAL_KEY)).run();
+  await q(env,"INSERT INTO desktop_jobs(id,state,spec) VALUES(?,'ready',?)",job,await encrypt({body,access,queued_ms:Date.now()},env.CREDENTIAL_KEY)).run();
   try{
     const deadline=Date.now()+720000;
     while(Date.now()<deadline){
@@ -114,7 +127,7 @@ async function desktopInference(env,body,access,job){
         if(removed.meta.changes)return null;
         throw new PublicError('Компьютер отключился во время ответа. Новые запросы примет облако; этот запрос повторите вручную.');
       }
-      await sleep(1000);
+      await sleep(250);
     }
     throw new PublicError('Истекло время обработки на компьютере. Повторите запрос вручную.');
   }finally{await q(env,'DELETE FROM desktop_jobs WHERE id=?',job).run();}
@@ -124,8 +137,8 @@ async function dialog(env,id,chat,account){
   if(!d)throw new PublicError('Диалог не найден в этом чате.');return d;
 }
 async function select(env,id,chat,account){await dialog(env,id,chat,account);await q(env,'INSERT OR REPLACE INTO active VALUES(?,?,?)',chat,account,id).run();return id;}
-async function create(env,chat,c){const r=await q(env,'INSERT INTO dialogs(chat,account,title,model) VALUES(?,?,?,?)',chat,c.account,'Новый диалог',c.model||'').run();return select(env,r.meta.last_row_id,chat,c.account);}
-async function append(env,id,role,content){await q(env,'INSERT INTO messages(dialog,role,content) VALUES(?,?,?)',id,role,JSON.stringify(content)).run();}
+async function create(env,chat,c,user){const r=await q(env,'INSERT INTO dialogs(chat,account,title,model) VALUES(?,?,?,?)',chat,c.account,'Новый диалог',c.model||'').run();await creator(env,r.meta.last_row_id,chat,user);return select(env,r.meta.last_row_id,chat,c.account);}
+async function append(env,id,role,content,m,job){const r=await q(env,'INSERT INTO messages(dialog,role,content) VALUES(?,?,?)',id,role,JSON.stringify(content)).run();if(m)await attribute(env,r.meta.last_row_id,id,m.chat.id,m.from.id,job);}
 async function download(env,file){
   if(file.file_size>512*1024)throw new PublicError('В режиме бесплатного резерва вложение должно быть не больше 512 КБ. Сожмите фото или сократите документ.');
   const info=await telegram(env,'getFile',{file_id:file.file_id});
@@ -155,13 +168,17 @@ async function process(env,messages,c,job){
   const m=messages[0],chat=m.chat.id,account=c.account;
   let text=messages.map(m=>m.text||m.caption||'').filter(Boolean).join('\n').trim();
   const cmd=command(text);
-  if(cmd&&['h','start'].includes(cmd[0]))return send(env,m,HELP);
+  if(cmd&&['h','start'].includes(cmd[0])){
+    const interrupted=await q(env,"SELECT COUNT(*) AS n FROM inbox WHERE chat=? AND status='interrupted'",chat).first();
+    return send(env,m,HELP+(interrupted.n?'\n\nЕсть прерванные запросы: '+interrupted.n+'. Они не повторялись автоматически. Если ответа не было, повторите нужный запрос вручную.':''));
+  }
   if(cmd?.[0]==='q'){
     const limit=messageLimit(c,m.from.id),day=dayKey();
     const used=(await q(env,'SELECT COUNT(*) AS used FROM daily_requests WHERE user=? AND day=?',m.from.id,day).first()).used;
     return send(env,m,limit===null?'У вас нет внутреннего дневного лимита. Ограничения подписки сохраняются.':`Сегодня: ${used}/${limit} сообщений. Сброс — в 00:00 МСК.`);
   }
   if(cmd?.[0]==='l'){
+    if(cmd[1].trim())return send(env,m,await historyCommand(env,chat,account,cmd[1]));
     const {results}=await q(env,'SELECT id,title FROM dialogs WHERE chat=? AND account=? ORDER BY id DESC LIMIT 40',chat,account).all();
     return send(env,m,results.map(d=>`/${d.title} (#${d.id})`).join('\n')||'Диалогов пока нет.');
   }
@@ -173,11 +190,11 @@ async function process(env,messages,c,job){
       const matches=results.filter(d=>normalize(d.title)===normalize(title));
       if(matches.length!==1)throw new PublicError(matches.length?'Одинаковые названия: '+matches.map(d=>'/'+d.id).join(', '):'Название не найдено. /l — список.');
       did=matches[0].id;
-    }else{did=Number(cmd[0]);text=cmd[1];if(!did)did=await create(env,chat,c);}
+    }else{did=Number(cmd[0]);text=cmd[1];if(!did)did=await create(env,chat,c,m.from.id);}
     await select(env,did,chat,account);
   }else{
     const linked=m.reply_to_message?await q(env,'SELECT dialog FROM links WHERE chat=? AND message=?',chat,m.reply_to_message.message_id).first():null;
-    did=linked?.dialog||(await q(env,'SELECT dialog FROM active WHERE chat=? AND account=?',chat,account).first())?.dialog||await create(env,chat,c);
+    did=linked?.dialog||(await q(env,'SELECT dialog FROM active WHERE chat=? AND account=?',chat,account).first())?.dialog||await create(env,chat,c,m.from.id);
   }
   let d=await dialog(env,did,chat,account);
   if(cmd?.[0]==='n'){
@@ -207,21 +224,22 @@ async function process(env,messages,c,job){
   if(!text&&!parts.length)return send(env,m,`#${did} ${d.title}`,did);
   if(text)parts.unshift({type:'input_text',text});else parts.unshift({type:'input_text',text:'Проанализируй вложение.'});
   if(new TextEncoder().encode(JSON.stringify(parts)).length>900000)throw new PublicError('Слишком большой альбом. Отправьте изображения отдельно или сожмите их.');
-  const {results}=await q(env,'SELECT role,content FROM messages WHERE dialog=? ORDER BY id',did).all();
-  const history=results.map(r=>({role:r.role,content:JSON.parse(r.content)}));
+  const {results}=await q(env,'SELECT role,content FROM messages WHERE dialog=? ORDER BY id DESC LIMIT 80',did).all();
+  const history=results.reverse().map(r=>({role:r.role,content:JSON.parse(r.content)}));
   const budget=c.context_bytes||24000;
   if(new TextEncoder().encode(parts.map(p=>p.text||'').join('')).length>budget)throw new PublicError('Слишком много текста. Сократите документ.');
   if(!history.length&&d.title==='Новый диалог')await q(env,'UPDATE dialogs SET title=? WHERE id=?',(text||'Вложение').replace(/\s+/gu,' ').slice(0,70),did).run();
+  if(schoolQuery(text)&&!c.web)throw new PublicError('Для поиска номера задания включите интернет в общих настройках. Без поиска я не буду утверждать, что проверил сайты.');
   const day=dayKey(),limit=messageLimit(c,m.from.id);
   const used=(await q(env,'SELECT COUNT(*) AS used FROM daily_requests WHERE user=? AND day=?',m.from.id,day).first()).used;
   if(limit!==null&&used>=limit)throw new PublicError(`Дневной лимит исчерпан: ${used}/${limit} сообщений. Сброс — в 00:00 МСК.`);
   // Count one accepted inference request, including a failed or cancelled attempt.
   await q(env,'INSERT OR IGNORE INTO daily_requests VALUES(?,?,?)',job,m.from.id,day).run();
-  await append(env,did,'user',parts);await q(env,'INSERT OR REPLACE INTO links VALUES(?,?,?)',chat,m.message_id,did).run();
+  await append(env,did,'user',parts,m,job);await q(env,'INSERT OR REPLACE INTO links VALUES(?,?,?)',chat,m.message_id,did).run();
   const result=await infer(env,c,await dialog(env,did,chat,account),[...context(history,budget),{role:'user',content:parts}],job);
   const total=result.usage?.total_tokens;
   if(Number.isSafeInteger(total)&&total>=0)await q(env,'INSERT OR IGNORE INTO usage VALUES(?,?,?,?,0)',job,m.from.id,day,total).run();
-  await append(env,did,'assistant',result.text);
+  await append(env,did,'assistant',result.text,m,job);
   const rendered=extractDiagram(result.text);await send(env,m,`#${did}\n${rendered.text}`,did);
   if(rendered.png){
     const form=new FormData();form.set('chat_id',String(m.chat.id));form.set('photo',new Blob([rendered.png],{type:'image/png'}),'diagram.png');form.set('caption',`#${did} Схема`);
@@ -231,6 +249,7 @@ async function process(env,messages,c,job){
     const out=await response.json();if(!out.ok)throw new PublicError('Текст отправлен, но Telegram не принял PNG-схему.');
     await q(env,'INSERT OR REPLACE INTO links VALUES(?,?,?)',m.chat.id,out.result.message_id,did).run();
   }
+  await q(env,'UPDATE job_metrics SET finished_ms=?,first_token_ms=?,inference_ms=?,executor=? WHERE job=?',Date.now(),result.timing?.first_token_ms??null,result.timing?.inference_ms??null,result.executor||'cloud',job).run();
 }
 async function bootstrap(env,payload){
   if((await config(env)).ready)throw new PublicError('Already initialized');
@@ -267,17 +286,30 @@ export default {
       if(!env.DESKTOP_SECRET||request.method!=='POST'||request.headers.get('Authorization')!=='Bearer '+env.DESKTOP_SECRET)return json({error:'Unauthorized'},401);
       const c=await config(env);if(!c.ready)return json({error:'Not ready'},503);
       if(url.pathname==='/desktop/heartbeat'){
+        await recoverStale(env);
         await setting(env,'desktop_last',Date.now());
         const row=await q(env,"SELECT id FROM desktop_jobs WHERE state='ready' ORDER BY id LIMIT 1").first();
         const cancelled=await q(env,"SELECT id FROM inbox WHERE cancelled=1 AND status='running'").all();
         return json({job:row?.id??null,cancelled:cancelled.results.map(r=>r.id)});
+      }
+      if(url.pathname==='/desktop/next'){
+        // Long polling separates job dispatch from the five-second liveness heartbeat.
+        const deadline=Date.now()+20000;
+        while(Date.now()<deadline){
+          const row=await q(env,"SELECT id FROM desktop_jobs WHERE state='ready' ORDER BY id LIMIT 1").first();
+          if(row)return json({job:row.id});
+          await sleep(500);
+        }
+        return json({job:null});
       }
       const p=await request.json();
       if(url.pathname==='/desktop/claim'){
         const changed=await q(env,"UPDATE desktop_jobs SET state='claimed' WHERE id=? AND state='ready'",p.id).run();
         if(!changed.meta.changes)return json({error:'No job'},409);
         const row=await q(env,'SELECT spec FROM desktop_jobs WHERE id=?',p.id).first();
-        return json(await decrypt(row.spec,env.CREDENTIAL_KEY));
+        const spec=await decrypt(row.spec,env.CREDENTIAL_KEY);
+        await q(env,'UPDATE job_metrics SET dispatch_ms=? WHERE job=?',Math.max(0,Date.now()-(spec.queued_ms||Date.now())),p.id).run();
+        return json(spec);
       }
       if(url.pathname==='/desktop/result'){
         if(typeof p.result?.text!=='string'&&!p.result?.error)return json({error:'Invalid result'},400);
@@ -316,6 +348,27 @@ export default {
       }
       const c=await config(env);return json({state:c.catalog_state||'empty',models:c.model_catalog||[]});
     }
+    if(url.pathname==='/admin/history-index'&&request.method==='POST'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      await env.JOBS.send({history_index:true});return json({ok:true});
+    }
+    if(url.pathname==='/admin/import-creators'&&request.method==='POST'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      const p=await request.json(),c=await config(env);if(!Array.isArray(p.events)||p.events.length>200)return json({error:'Invalid import'},400);
+      let count=0;
+      for(const e of p.events){
+        if(!Number.isSafeInteger(e.user_id)||e.user_id<=0||!Number.isSafeInteger(e.seen))continue;
+        if(!await q(env,'SELECT id FROM dialogs WHERE id=? AND chat=? AND account=?',e.dialog,e.chat,c.account).first())continue;
+        await recordUser(env,{chat:{id:e.chat},from:{id:e.user_id,username:e.username||null}},e.seen);
+        await creator(env,e.dialog,e.chat,e.user_id);count++;
+      }
+      return json({ok:true,count});
+    }
+    if(url.pathname==='/admin/latency'&&request.method==='GET'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      const rows=await q(env,'SELECT executor,finished_ms-received_ms AS total_ms,started_ms-received_ms AS queue_ms,dispatch_ms,inference_ms,first_token_ms FROM job_metrics WHERE finished_ms IS NOT NULL ORDER BY received_ms DESC LIMIT 50').all();
+      return json({samples:rows.results});
+    }
     if(url.pathname==='/admin/dialogs'&&request.method==='GET'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
       const c=await config(env),rows=await q(env,'SELECT id,title,model,effort,chat FROM dialogs WHERE account=? ORDER BY id DESC LIMIT 200',c.account).all();return json({dialogs:rows.results});
@@ -324,9 +377,12 @@ export default {
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
       if(request.method==='GET')return json({result:(await config(env)).probe_result||null});
       if(request.method==='POST'){
+        const p=await request.json().catch(()=>({}));
+        if(p.text!==undefined&&(typeof p.text!=='string'||p.text.length>2000))return json({error:'Invalid probe'},400);
         const id=-Date.now();await setting(env,'probe_result',{state:'pending'});
+        await q(env,'INSERT INTO job_metrics(job,received_ms) VALUES(?,?)',id,Date.now()).run();
         await q(env,"INSERT INTO inbox(id,chat,payload,status) VALUES(?,0,'{}','running')",id).run();
-        await env.JOBS.send({id,probe:true});return json({ok:true});
+        await env.JOBS.send({id,probe:true,text:p.text,cloud:p.cloud===true});return json({ok:true});
       }
     }
     if(url.pathname==='/admin/bootstrap'&&request.method==='POST'){
@@ -339,26 +395,40 @@ export default {
     const c=await config(env);if(!c.ready)return json({error:'Not ready'},503);
     const update=await request.json(),m=update.message;
     if(!m||!allowed(m,c)||!['text','caption','photo','document','voice'].some(k=>m[k]))return json({ok:true});
+    await recoverStale(env);
+    await recordUser(env,m,update.update_id);
     const cmd=command(m.text||'');
     if(cmd?.[0]==='s'){
       await q(env,"UPDATE inbox SET cancelled=1 WHERE chat=? AND status='running'",m.chat.id).run();await send(env,m,'Остановлено.');return json({ok:true});
     }
     await q(env,'INSERT OR IGNORE INTO inbox(id,chat,payload) VALUES(?,?,?)',update.update_id,m.chat.id,JSON.stringify(m)).run();
+    await q(env,'INSERT OR IGNORE INTO job_metrics(job,received_ms) VALUES(?,?)',update.update_id,Date.now()).run();
     const row=await q(env,'SELECT status FROM inbox WHERE id=?',update.update_id).first();
+    if(row.status==='pending'&&['l','q','h','start'].includes(cmd?.[0])){
+      const claimed=await q(env,"UPDATE inbox SET status='running' WHERE id=? AND status='pending'",update.update_id).run();
+      if(claimed.meta.changes){
+        try{await process(env,[m],c,update.update_id);await q(env,"UPDATE inbox SET status='done' WHERE id=?",update.update_id).run();}
+        catch(error){await q(env,"UPDATE inbox SET status='failed' WHERE id=?",update.update_id).run();await send(env,m,error instanceof PublicError?error.message:'Не удалось показать сведения. Повторите команду.');}
+      }
+      return json({ok:true});
+    }
     if(row.status==='pending')await env.JOBS.send({id:update.update_id},{delaySeconds:m.media_group_id?2:0});
     return json({ok:true});
   },
   async queue(batch,env){
     for(const item of batch.messages){
+      if(item.body.history_index){await setting(env,'history_indexed',await indexLegacy(env));item.ack();continue;}
       if(item.body.catalog){
-        try{await setting(env,'model_catalog',(await models(env)).map(m=>({slug:m.slug,display_name:m.display_name,supported_reasoning_levels:m.supported_reasoning_levels,default_reasoning_level:m.default_reasoning_level})));await setting(env,'catalog_state','done');}
+        try{await setting(env,'model_catalog',(await models(env,true)).map(m=>({slug:m.slug,display_name:m.display_name,supported_reasoning_levels:m.supported_reasoning_levels,default_reasoning_level:m.default_reasoning_level})));await setting(env,'catalog_at',Date.now());await setting(env,'catalog_state','done');}
         catch{await setting(env,'catalog_state','failed');}
         item.ack();continue;
       }
       if(item.body.probe){
         try{
-          const c=await config(env),answer=await infer(env,c,{model:c.model,effort:'low',watch:1},[{role:'user',content:'Ответь одним словом: работает'}],item.body.id);
-          await setting(env,'probe_result',{state:'done',executor:answer.executor||'cloud',text:answer.text,usage:answer.usage});
+          await q(env,'UPDATE job_metrics SET started_ms=? WHERE job=?',Date.now(),item.body.id).run();
+          const c={...await config(env),probe_cloud:item.body.cloud},answer=await infer(env,c,{model:c.model,effort:'low',watch:1},[{role:'user',content:item.body.text||'Ответь одним словом: работает'}],item.body.id);
+          await q(env,'UPDATE job_metrics SET finished_ms=?,first_token_ms=?,inference_ms=?,executor=? WHERE job=?',Date.now(),answer.timing?.first_token_ms??null,answer.timing?.inference_ms??null,answer.executor||'cloud',item.body.id).run();
+          await setting(env,'probe_result',{state:'done',executor:answer.executor||'cloud',text:answer.text,usage:answer.usage,web_used:!!answer.web_used,timing:answer.timing});
         }catch(error){await setting(env,'probe_result',{state:'failed',error:error instanceof PublicError?error.message:'Cloud processing failed'});}
         await q(env,'DELETE FROM inbox WHERE id=?',item.body.id).run();item.ack();continue;
       }
@@ -369,6 +439,7 @@ export default {
         const m=JSON.parse(first.payload);rows=[first];
         if(m.media_group_id){const pending=await q(env,"SELECT * FROM inbox WHERE chat=? AND status='pending' ORDER BY id",m.chat.id).all();rows=pending.results.filter(r=>{const x=JSON.parse(r.payload);return x.media_group_id===m.media_group_id&&x.from.id===m.from.id;});}
         for(const r of rows)await q(env,"UPDATE inbox SET status='running' WHERE id=? AND status='pending'",r.id).run();
+        await q(env,'UPDATE job_metrics SET started_ms=? WHERE job=?',Date.now(),first.id).run();
         await process(env,rows.map(r=>JSON.parse(r.payload)),await config(env),first.id);
         for(const r of rows)await q(env,"UPDATE inbox SET status='done' WHERE id=?",r.id).run();
         item.ack();

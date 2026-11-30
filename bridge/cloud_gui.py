@@ -53,9 +53,12 @@ class CloudWindow(QMainWindow):
         self.label(home, 'Без этой отметки существующие диалоги сохранят свои модели. В отдельном чате модель можно изменить командой /m. Одна выбранная модель используется и компьютером, и резервом.')
         self.button(home, 'Сохранить модель и настройки', self.save_settings)
         self.notice = QLabel(''); self.notice.setWordWrap(True); home.addWidget(self.notice); home.addStretch()
+        self.latency = QLabel('Замеры появятся после нового ответа.'); self.latency.setWordWrap(True); home.addWidget(self.latency)
+        self.button(home, 'Показать задержку последних ответов', lambda: self.dispatch(self.request('/admin/latency'), 'latency'))
 
         dialogs = self.page('Диалоги')
         self.label(dialogs, 'Актуальные диалоги из общей базы. /номер или /название открывает диалог в соответствующем чате Telegram; /m меняет его модель.')
+        self.label(dialogs, 'В Telegram: /l @username — только диалоги, созданные участником; /l @username ID — просмотр истории; /l @username ID 2 — следующая страница. Просмотр не меняет текущий диалог. Часть старых создателей может быть неизвестна.')
         self.button(dialogs, 'Обновить диалоги', self.load_dialogs)
         self.table = QTableWidget(0, 4); self.table.setHorizontalHeaderLabels(['ID', 'Название', 'Модель', 'Усилие'])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); self.table.horizontalHeader().setStretchLastSection(True)
@@ -77,6 +80,8 @@ class CloudWindow(QMainWindow):
         self.startup = QCheckBox('Запускать приложение при входе в Windows'); self.startup.setChecked(self.store.get('startup', False)); settings.addWidget(self.startup)
         self.startup.toggled.connect(self.set_startup); settings.addStretch()
         self.label(settings, 'ВОЗМОЖНОСТИ ОБОИХ СЕРВЕРОВ\n• Интернет: поиск и чтение доступных публичных страниц, если переключатель включён.\n• Входящие: фото, PDF и TXT до 512 КБ на файл.\n• Ответы: текст, моноширинные таблицы, простые PNG-схемы по прямой просьбе.\n• Художественная генерация изображений, голосовые, DOCX и отправка произвольных файлов пока не подключены.')
+        self.label(settings, 'ПОИСК УЧЕБНЫХ ЗАДАНИЙ\nПо номеру бот сначала ищет на выбранных учебных сайтах. По умолчанию — ЕГЭ по информатике. Маленький номер может обозначать тип задания: тогда понадобится уточнить вариант или прислать условие. Недоступный сайт не означает отсутствие задания.')
+        self.label(settings, 'Приоритетные источники: Решу ЕГЭ · ФИПИ · Поляков · КЕГЭ · Учи.ру · ЯКласс · Фоксфорд · ИнтернетУрок · РЭШ · Незнайка. Правило добавляется к каждому запросу обоих серверов; требуется включённый интернет.')
 
         reserve = self.page('Облачный резерв')
         self.label(reserve, 'Приоритет компьютера включён постоянно. Проверка связи — каждые 5 секунд; после трёх пропусков новые запросы выполняются в облаке. Telegram и история используют общий облачный маршрутизатор, поэтому доступ к Cloudflare нужен и компьютеру.')
@@ -215,6 +220,12 @@ class CloudWindow(QMainWindow):
             value = future.result()
             if name == 'status':
                 self.status_pending = False; self.render_status(value)
+            elif name == 'latency':
+                samples = value['samples']
+                if not samples: self.latency.setText('Пока нет замеров завершённых ответов.'); return
+                latest = samples[0]
+                self.latency.setText('Последний ответ: '+('компьютер' if latest['executor']=='desktop' else 'облако')+
+                    f" · всего {latest['total_ms']/1000:.1f} с · очередь {(latest['queue_ms'] or 0)/1000:.1f} с · передача компьютеру {(latest['dispatch_ms'] or 0)/1000:.1f} с · генерация {(latest['inference_ms'] or 0)/1000:.1f} с. Замеров: {len(samples)}. Поиск в интернете и сложность задачи влияют на время.")
             elif name == 'load':
                 self.budget.setText(str(value.get('daily_messages', 20)))
                 self.members.setText(', '.join(str(x) for x in value.get('unlimited_users', [])))

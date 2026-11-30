@@ -14,3 +14,9 @@ CREATE TABLE IF NOT EXISTS usage (job INTEGER PRIMARY KEY, user INTEGER NOT NULL
 CREATE INDEX IF NOT EXISTS usage_user_week ON usage(user,week);
 CREATE TABLE IF NOT EXISTS daily_requests (job INTEGER PRIMARY KEY, user INTEGER NOT NULL, day TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS daily_requests_user_day ON daily_requests(user,day);
+CREATE TABLE IF NOT EXISTS users(chat INTEGER,user_id INTEGER,username TEXT,display_name TEXT,seen INTEGER NOT NULL,PRIMARY KEY(chat,user_id));
+CREATE INDEX IF NOT EXISTS users_username ON users(chat,username);
+CREATE TABLE IF NOT EXISTS message_authors(message INTEGER PRIMARY KEY,chat INTEGER NOT NULL,user_id INTEGER NOT NULL,request INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS message_authors_user ON message_authors(chat,user_id,message);
+CREATE TABLE IF NOT EXISTS dialog_creators(chat INTEGER,dialog INTEGER,user_id INTEGER,PRIMARY KEY(chat,dialog));
+CREATE TABLE IF NOT EXISTS job_metrics(job INTEGER PRIMARY KEY,received_ms INTEGER,started_ms INTEGER,finished_ms INTEGER,first_token_ms INTEGER,inference_ms INTEGER,dispatch_ms INTEGER,executor TEXT);

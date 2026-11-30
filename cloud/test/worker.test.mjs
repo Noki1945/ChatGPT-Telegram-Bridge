@@ -15,7 +15,7 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   outboundService:async request=>{
    const url=new URL(request.url);const body=request.method==='POST'?await request.json().catch(()=>({})):null;requests.push({url:url.pathname,body});
    if(url.pathname.endsWith('/models'))return Response.json({models:[{slug:'test-model',visibility:'list',supported_reasoning_levels:[{effort:'low'}]}]});
-   if(url.pathname.endsWith('/responses'))return new Response('data: '+JSON.stringify({type:'response.output_text.delta',delta:'ok'})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{total_tokens:3},output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n');
+   if(url.pathname.endsWith('/responses'))return new Response((body.tool_choice==='required'&&!JSON.stringify(body.input).includes('99999999')?'data: {"type":"response.output_item.done","item":{"type":"web_search_call"}}\n\n':'')+'data: '+JSON.stringify({type:'response.output_text.delta',delta:'ok'})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{total_tokens:3},output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n');
    if(url.pathname.endsWith('/sendMessage'))return Response.json({ok:true,result:{message_id:123}});
    if(url.pathname.endsWith('/sendPhoto'))return Response.json({ok:true,result:{message_id:124}});
    return Response.json({error:'unexpected mock request'}, {status:400});
@@ -50,6 +50,7 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   update.update_id=2;update.message.message_id=11;await post();
   for(let i=0;i<100;i++){row=await db.prepare('SELECT * FROM desktop_jobs WHERE id=2').first();if(row)break;await new Promise(r=>setTimeout(r,50));}
   assert.equal(row.state,'ready');assert(!row.spec.includes('test-access'));
+  assert.equal((await (await desktop('next')).json()).job,2);
   const claim=await desktop('claim',{id:2});assert.equal(claim.status,200);assert.equal((await claim.json()).access,'test-access');
   assert.equal((await desktop('claim',{id:2})).status,409);
   assert.equal((await desktop('result',{id:2,result:{text:'desktop response\n```diagram\n{"nodes":[{"id":"A","label":"PC"}],"edges":[]}\n```',usage:{total_tokens:3}}})).status,200);
@@ -86,5 +87,34 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   assert.equal((await mf.dispatchFetch('https://test/admin/status')).status,401);
   await db.prepare("UPDATE settings SET value=? WHERE key='desktop_last'").bind(JSON.stringify(Date.now()-16000)).run();
   state=await (await api('status')).json();assert.equal(state.route,'cloud');assert.equal(state.cloud_ready,true);
+  const commandPost=async(id,user,username,text,chat=-10)=>{
+   const requestStart=requests.length;
+   update.update_id=id;update.message={message_id:id+1000,from:{id:user,username},chat:{id:chat,type:chat<0?'supergroup':'private'},text};await post();
+   let result;for(let i=0;i<150;i++){result=await db.prepare('SELECT status FROM inbox WHERE id=?').bind(id).first();if(['done','failed'].includes(result?.status))break;await new Promise(r=>setTimeout(r,30));}
+   return {status:result?.status,text:requests.slice(requestStart).filter(r=>r.url.endsWith('/sendMessage')).map(r=>r.body.text).join('\n')};
+  };
+  assert.equal((await commandPost(100,8,'eight','/0')).status,'done');
+  assert.equal((await commandPost(101,9,'nine','/0')).status,'done');
+  const activeBefore=await db.prepare('SELECT dialog FROM active WHERE chat=-10').first();
+  let filtered=await commandPost(102,7,'owner','/l @EIGHT');assert.match(filtered.text,/#1 /);assert(!filtered.text.includes('#4 '));
+  assert.equal((await db.prepare('SELECT dialog FROM active WHERE chat=-10').first()).dialog,activeBefore.dialog);
+  filtered=await commandPost(103,7,'owner','/l @eight 1');assert.match(filtered.text,/hello/);
+  filtered=await commandPost(104,7,'owner','/l @nine 1');assert(!filtered.text.includes('hello'));
+  filtered=await commandPost(105,7,'owner','/l @eight',7);assert.match(filtered.text,/Не видел/);assert(!filtered.text.includes('hello'));
+  await commandPost(106,8,'renamed','/q');await commandPost(107,9,'eight','/q');
+  filtered=await commandPost(108,7,'owner','/l @eight');assert(!filtered.text.includes('#1 '));assert.match(filtered.text,/#4 /);
+  filtered=await commandPost(109,7,'owner','/l @renamed');assert.match(filtered.text,/#1 /);
+  await db.prepare("UPDATE messages SET content=? WHERE id=(SELECT MAX(id) FROM messages WHERE dialog=1 AND role='assistant')").bind(JSON.stringify('LONG_START '+ 'x'.repeat(16000)+' LONG_END')).run();
+  filtered=await commandPost(110,7,'owner','/l @renamed 1');assert.match(filtered.text,/часть 1\//);assert.match(filtered.text,/Далее: \/l @renamed 1 1 2/);
+  filtered=await commandPost(111,7,'owner','/l @renamed 1 1 3');assert.match(filtered.text,/LONG_END/);
+  filtered=await commandPost(200,7,'owner','ЕГЭ информатика номер 12345',7);assert.equal(filtered.status,'done');
+  const exam=requests.filter(r=>r.url.endsWith('/responses')).at(-1).body;assert.equal(exam.tool_choice,'required');assert.equal(exam.tools[0].filters.allowed_domains.length,10);
+  filtered=await commandPost(201,7,'owner','99999999',7);assert.equal(filtered.status,'failed');assert.match(filtered.text,/Поиск не подтверждён/);
+  const metrics=await (await api('latency')).json();assert(metrics.samples.some(s=>s.executor==='cloud'&&s.inference_ms>=0&&s.total_ms>=0));
+  await db.prepare("INSERT INTO inbox(id,chat,payload,status,created) VALUES(300,-10,'{}','running',datetime('now','-25 minutes')),(301,-10,'{}','running',datetime('now','-25 minutes'))").run();
+  await db.prepare('INSERT INTO job_metrics(job,started_ms) VALUES(301,?)').bind(Date.now()).run();
+  await desktop('heartbeat');
+  assert.equal((await db.prepare('SELECT status FROM inbox WHERE id=300').first()).status,'interrupted');
+  assert.equal((await db.prepare('SELECT status FROM inbox WHERE id=301').first()).status,'running');
  }finally{await mf.dispose();}
 });
