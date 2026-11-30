@@ -81,6 +81,10 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   assert.equal((await api('settings',settings)).status,400);
   assert.equal((await api('settings',{...settings,model:'test-model'})).status,200);
   const saved=await (await api('settings')).json();assert.equal(saved.model,'test-model');
+  assert.equal((await mf.dispatchFetch('https://test/admin/prompt',{method:'POST',body:JSON.stringify({global_prompt:'blocked'})})).status,401);
+  assert.equal((await api('prompt',{global_prompt:'x'.repeat(20001)})).status,400);
+  assert.equal((await api('prompt',{global_prompt:'New shared prompt'})).status,200);
+  const promptSaved=await (await api('settings')).json();assert.equal(promptSaved.global_prompt,'New shared prompt');assert.equal(promptSaved.model,saved.model);assert.equal(promptSaved.effort,saved.effort);assert.equal(promptSaved.web,saved.web);
   const dialogues=await (await api('dialogs')).json();assert(dialogues.dialogs.length>0);assert(dialogues.dialogs.every(d=>d.model==='test-model'&&d.effort===''));
   let state=await (await api('status')).json();assert.equal(state.cloud_ready,true);assert.equal(state.route,'cloud');
   await desktop('heartbeat');state=await (await api('status')).json();assert.equal(state.route,'desktop');assert(state.heartbeat_age_ms<15000);

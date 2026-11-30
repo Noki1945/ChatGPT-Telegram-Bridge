@@ -213,6 +213,12 @@ class Window(QMainWindow):
         self.global_prompt.setMinimumHeight(150)
         form.addRow('Общие инструкции\nдля всех диалогов', self.global_prompt)
         layout.addLayout(form)
+        self.button(layout, 'Сохранить только промпт для всех чатов', self.save_prompt)
+        self.button(layout, 'Подставить стандартный промпт (затем сохраните)', lambda: self.global_prompt.setPlainText(DEFAULT_PROMPT))
+        prompt_note = QLabel('Промпт действует со следующего запроса во всех новых и существующих диалогах. Можно сохранять без остановки бота. Истории чатов остаются раздельными; команды и ограничения инструментов добавляются отдельно.')
+        prompt_note.setWordWrap(True); layout.addWidget(prompt_note)
+        from .help_view import hosting_help
+        self.button(layout, 'Cloudflare: резерв при выключенном компьютере — инструкция', lambda: hosting_help(self))
         self.button(layout, 'Сохранить настройки', self.save_settings)
         self.button(layout, 'Разрешить использование подписки повторно', lambda: self.login(consent=True))
         note = QLabel('Голос: при первом использовании скачивается локальная модель.\nДля группы: BotFather → /setprivacy → Disable, затем добавьте бота заново.\nПосле изменения аккаунта или параметров остановите и запустите бота.')
@@ -226,6 +232,13 @@ class Window(QMainWindow):
             return function()
         except Exception as exc:
             self.error(str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+
+    def save_prompt(self):
+        value = self.global_prompt.toPlainText()
+        if len(value.encode('utf-16-le')) // 2 > 20000:
+            self.error('Промпт слишком длинный: максимум 20 000 символов UTF-16.'); return
+        self.store.set('global_prompt', value)
+        QMessageBox.information(self, 'Промпт', 'Сохранено для всех диалогов. Применится к следующему запросу.')
 
     def save_settings(self):
         def save():

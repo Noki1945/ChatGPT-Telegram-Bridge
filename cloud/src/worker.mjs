@@ -325,6 +325,15 @@ export default {
       const p=await request.json();if(!validQuota(p))return json({error:'Invalid quota'},400);
       await setting(env,'daily_messages',p.daily_messages);await setting(env,'unlimited_users',p.unlimited_users);return json({ok:true});
     }
+    if(url.pathname==='/admin/prompt'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      if(request.method==='POST'){
+        const p=await request.json();
+        if(typeof p.global_prompt!=='string'||p.global_prompt.length>20000)return json({error:'Invalid prompt'},400);
+        await setting(env,'global_prompt',p.global_prompt);return json({ok:true});
+      }
+      return json({error:'Method not allowed'},405);
+    }
     if(url.pathname==='/admin/settings'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
       const keys=['daily_messages','unlimited_users','global_prompt','effort','web','model'];

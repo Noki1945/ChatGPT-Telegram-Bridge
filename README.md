@@ -1,6 +1,8 @@
 # ChatGPT Telegram Bridge
 
-Приложение для Windows 11 x64 с дополнительным облачным резервом Cloudflare: Telegram Bot API → очередь → официальный Sign in with ChatGPT → Responses API. Версия 1.0.0. Python 3.13, PySide6, aiogram, httpx, SQLite, DPAPI и faster-whisper; облако — Workers, D1 и Queues.
+Приложение для Windows 11 x64 с дополнительным облачным резервом Cloudflare: Telegram Bot API → очередь → официальный Sign in with ChatGPT → Responses API. Версия 1.1.0. Python 3.13, PySide6, aiogram, httpx, SQLite, DPAPI и faster-whisper; облако — Workers, D1 и Queues.
+
+В 1.1: отдельное сохранение промпта для всех диалогов без остановки бота, восстановление стандартного текста, подключение новой группы командой `/connect@YOUR_BOT_USERNAME` в режиме резерва и ссылки в ответах только по явной просьбе. В приложение встроена [инструкция установки Cloudflare](docs/HOSTING.md) с оценкой бесплатных квот и примером нагрузки. [Все изменения 1.1](docs/RELEASE-1.1.md).
 
 Новое в 1.0 для общего режима «компьютер + резерв»: `/l @username` показывает только диалоги, созданные участником в текущем Telegram-чате, `/l @username ID` открывает историю без переключения активного диалога. Вместо username можно указать числовой User ID. В групповом диалоге могут быть сообщения других участников; старые неподтверждённые авторы обозначаются как неизвестные. Личные чаты в выдачу группы не попадают. [Команды и учебные источники](docs/EDUCATION.md).
 

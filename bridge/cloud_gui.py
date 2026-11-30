@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
 from .gui import Events, icon, Window
 from .runtime import Runtime, autostart
 from .commands import reasoning_levels, resolve_effort
+from .prompts import DEFAULT_PROMPT
+from .help_view import hosting_help
 
 
 class CloudWindow(QMainWindow):
@@ -52,6 +54,7 @@ class CloudWindow(QMainWindow):
         self.apply_dialogs = QCheckBox('Применить выбранную модель также ко всем существующим диалогам'); home.addWidget(self.apply_dialogs)
         self.label(home, 'Без этой отметки существующие диалоги сохранят свои модели. В отдельном чате модель можно изменить командой /m. Одна выбранная модель используется и компьютером, и резервом.')
         self.button(home, 'Сохранить модель и настройки', self.save_settings)
+        self.button(home, 'Изменить промпт для всех чатов', self.open_shared_settings)
         self.notice = QLabel(''); self.notice.setWordWrap(True); home.addWidget(self.notice); home.addStretch()
         self.latency = QLabel('Замеры появятся после нового ответа.'); self.latency.setWordWrap(True); home.addWidget(self.latency)
         self.button(home, 'Показать задержку последних ответов', lambda: self.dispatch(self.request('/admin/latency'), 'latency'))
@@ -66,7 +69,12 @@ class CloudWindow(QMainWindow):
 
         settings = self.page('Настройки')
         settings.addWidget(QLabel('Общая инструкция для каждого диалога'))
-        self.prompt = QTextEdit(); self.prompt.setMinimumHeight(180); settings.addWidget(self.prompt)
+        self.prompt = QTextEdit(); self.prompt.setAcceptRichText(False); self.prompt.setMinimumHeight(230); self.prompt.setEnabled(False); settings.addWidget(self.prompt)
+        self.label(settings, 'Редактируйте стиль и правила ответов здесь. Сохранённый текст действует со следующего запроса во всех новых и существующих диалогах, на компьютере и в облаке. Истории чатов не объединяются; уже начатый ответ не меняется. Команды, поиск учебных заданий и ограничения инструментов добавляются приложением отдельно.')
+        self.prompt_save = QPushButton('Сохранить промпт для всех чатов'); self.prompt_save.setEnabled(False); self.prompt_save.clicked.connect(self.save_prompt); settings.addWidget(self.prompt_save)
+        self.button(settings, 'Подставить стандартный промпт (затем сохраните)', lambda: self.prompt.setPlainText(DEFAULT_PROMPT))
+        self.prompt_notice = QLabel('Загружаю текущий промпт…'); self.prompt_notice.setWordWrap(True); settings.addWidget(self.prompt_notice)
+        self.prompt.textChanged.connect(lambda: self.prompt_notice.setText('Есть изменения. Нажмите «Сохранить промпт для всех чатов».'))
         self.prompt.setToolTip('Эта инструкция добавляется к каждому запросу на обоих серверах. История разных диалогов остаётся раздельной.')
         self.web = QCheckBox('Разрешить поиск в интернете'); settings.addWidget(self.web)
         self.button(settings, 'Сохранить общую инструкцию и модель', self.save_settings)
@@ -84,6 +92,8 @@ class CloudWindow(QMainWindow):
         self.label(settings, 'Приоритетные источники: Решу ЕГЭ · ФИПИ · Поляков · КЕГЭ · Учи.ру · ЯКласс · Фоксфорд · ИнтернетУрок · РЭШ · Незнайка. Правило добавляется к каждому запросу обоих серверов; требуется включённый интернет.')
 
         reserve = self.page('Облачный резерв')
+        self.label(reserve, 'Рекомендуем Cloudflare Workers Free как резерв для небольшой группы: бот сможет отвечать при выключенном компьютере. Нужен собственный аккаунт и отдельная установка; бесплатные квоты ограничены. GitHub сам по себе сервер не запускает.')
+        self.button(reserve, 'Как установить Cloudflare и оценить бесплатные квоты', lambda: hosting_help(self))
         self.label(reserve, 'Приоритет компьютера включён постоянно. Проверка связи — каждые 5 секунд; после трёх пропусков новые запросы выполняются в облаке. Telegram и история используют общий облачный маршрутизатор, поэтому доступ к Cloudflare нужен и компьютеру.')
         self.label(reserve, 'Закрытие окна сворачивает приложение в трей. «Выход» завершает обработчик компьютера; резерв продолжает работу. Уже начатая генерация при потере компьютера автоматически не повторяется.')
         self.label(reserve, 'В режиме резерва поддерживаются текст, интернет, фото/PDF/TXT до 512 КБ. Голосовые и DOCX пока не поддерживаются. Общие лимиты подписки ChatGPT сохраняются.')
@@ -235,6 +245,11 @@ class CloudWindow(QMainWindow):
                 self.cloud_model.setCurrentIndex(self.model.currentIndex())
                 self.effort.setCurrentIndex(max(0, self.effort.findData(self.selected_effort)))
                 self.settings_loaded = True
+                self.prompt.setEnabled(True); self.prompt_save.setEnabled(True)
+                self.prompt_notice.setText('Промпт загружен. Изменения применяются после сохранения.')
+            elif name == 'prompt':
+                self.prompt_save.setEnabled(True)
+                self.prompt_notice.setText('Сохранено для всех чатов и обоих серверов. Применится к следующему запросу.')
             elif name == 'models':
                 self.models = value; self.model.blockSignals(True); self.model.clear()
                 for model in value: self.model.addItem(model.get('display_name') or model['slug'], model['slug'])
@@ -255,6 +270,9 @@ class CloudWindow(QMainWindow):
                 self.statusBar().showMessage('Нет подтверждения состояния серверов. Проверка повторяется каждые 5 секунд.')
             elif name != 'agent':
                 self.notice.setText('Не удалось выполнить запрос. Проверьте связь с облаком и повторите обновление.')
+                if name == 'prompt':
+                    self.prompt_save.setEnabled(True)
+                    self.prompt_notice.setText('Не сохранено: нет подтверждения сервера. Текст остался в редакторе; повторите сохранение.')
 
     def start(self):
         try:
@@ -279,6 +297,14 @@ class CloudWindow(QMainWindow):
         self.selected_model = self.model.currentData()
         self.dispatch(self.request('/admin/settings', {'model': self.selected_model, 'apply_dialogs': self.apply_dialogs.isChecked(),
             'global_prompt': self.prompt.toPlainText(), 'effort': self.effort.currentData() or 'low', 'web': self.web.isChecked()}), 'save')
+
+    def save_prompt(self):
+        value = self.prompt.toPlainText()
+        if len(value.encode('utf-16-le')) // 2 > 20000:
+            self.prompt_notice.setText('Промпт слишком длинный: максимум 20 000 символов UTF-16.'); return
+        self.prompt_save.setEnabled(False)
+        self.prompt_notice.setText('Сохраняю…')
+        self.dispatch(self.request('/admin/prompt', {'global_prompt': value}), 'prompt')
 
     def set_startup(self, enabled):
         try: autostart(enabled); self.store.set('startup', enabled)
