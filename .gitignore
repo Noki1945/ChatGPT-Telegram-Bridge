@@ -12,6 +12,13 @@ build-final.log
 .env
 .env.*
 secrets.*
+!bridge/secrets.py
 auth.json
 chatgpt-host.json
 exports/
+.tools/
+node_modules/
+.wrangler/
+cloud/wrangler.toml
+cloud/.dev.vars
+cloud/bootstrap*.json

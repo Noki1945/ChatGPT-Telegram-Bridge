@@ -34,6 +34,19 @@ private = data_dir()
 add(str(Path.home()))
 vault = Vault(private / 'secrets.dpapi')
 data = vault.read()
+def add_private(value):
+    if isinstance(value, dict):
+        for child in value.values():
+            add_private(child)
+    elif isinstance(value, list):
+        for child in value:
+            add_private(child)
+    elif isinstance(value, str):
+        add(value)
+
+for key, value in data.items():
+    if key.startswith('cloud:'):
+        add_private(value)
 for key, value in data.items():
     if key == 'telegram' and value:
         add(value)

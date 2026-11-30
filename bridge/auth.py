@@ -139,6 +139,8 @@ class Auth:
         return pid
 
     async def token(self):
+        if self.vault.get('cloud:connection'):
+            raise AuthError('В облачном режиме сессию обновляет сервер. Используйте команды бота.')
         async with self.refresh_lock:
             pid = self.active()
             record = self.vault.get('account:' + pid, {})

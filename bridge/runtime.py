@@ -8,6 +8,7 @@ from .inference import Inference
 from .bot import BridgeBot
 from .storage import Store, data_dir
 from .secrets import Vault
+from .cloud_agent import CloudAgent
 
 
 class Runtime:
@@ -26,6 +27,7 @@ class Runtime:
         self.auth = Auth(self.store, self.vault)
         self.inference = Inference(self.auth, self.store)
         self.bot = BridgeBot(self.store, self.vault, self.auth, self.inference, notify)
+        self.cloud_agent = CloudAgent(self.vault, notify)
         self.bot_future = None
 
     def submit(self, coroutine):
@@ -34,7 +36,7 @@ class Runtime:
     def start(self):
         if self.bot_future and not self.bot_future.done():
             raise ValueError('Бот уже запущен.')
-        self.bot_future = self.submit(self.bot.run())
+        self.bot_future = self.submit(self.cloud_agent.run() if self.vault.get('cloud:connection') else self.bot.run())
         return self.bot_future
 
     def stop(self):

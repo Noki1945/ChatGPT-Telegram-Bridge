@@ -1,0 +1,23 @@
+name = "chatgpt-telegram-bridge"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-30"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chatgpt-telegram-bridge"
+database_id = "REPLACE_WITH_YOUR_DATABASE_ID"
+
+[[queues.producers]]
+binding = "JOBS"
+queue = "chatgpt-telegram-bridge"
+
+[[queues.consumers]]
+queue = "chatgpt-telegram-bridge"
+max_batch_size = 1
+max_batch_timeout = 1
+max_concurrency = 1
+max_retries = 2
+
+[observability]
+enabled = false

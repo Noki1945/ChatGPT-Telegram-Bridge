@@ -242,7 +242,7 @@ async def test_refresh_serialized_and_rotation_saved(store, monkeypatch):
     class MemoryVault:
         record = dict(access_token='old', refresh_token='old-refresh', client_id='issued',
                       expires_at=0, scopes=['chatgpt.tokens.use.direct'])
-        def get(self, key, default=None): return dict(self.record)
+        def get(self, key, default=None): return dict(self.record) if key.startswith('account:') else default
         def set(self, key, value): self.record = value
     vault = MemoryVault()
     store.set('account', 'account')

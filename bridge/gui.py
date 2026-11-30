@@ -491,7 +491,12 @@ def main():
     if not lock.tryLock(100):
         QMessageBox.information(None, 'ChatGPT Telegram Bridge', 'Приложение уже запущено. Проверьте системный трей.')
         return 0
-    window = Window()
+    from .secrets import Vault
+    if Vault(data_dir() / 'secrets.dpapi').get('cloud:connection'):
+        from .cloud_gui import CloudWindow
+        window = CloudWindow()
+    else:
+        window = Window()
     if '--minimized' not in sys.argv:
         window.show()
     if '--smoke-test' in sys.argv:
