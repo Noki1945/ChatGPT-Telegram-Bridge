@@ -394,6 +394,13 @@ export default {
     if(request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==env.WEBHOOK_SECRET)return json({error:'Unauthorized'},401);
     const c=await config(env);if(!c.ready)return json({error:'Not ready'},503);
     const update=await request.json(),m=update.message;
+    if(m&&m.chat.id===c.group_id&&Number.isSafeInteger(m.migrate_to_chat_id)&&m.migrate_to_chat_id<0){
+      await setting(env,'group_id',m.migrate_to_chat_id);return json({ok:true});
+    }
+    if(m&&/^\/connect(?:@\w+)?\s*$/i.test(m.text||'')&&m.from?.id===c.user_id&&!m.from.is_bot&&!m.sender_chat&&['group','supergroup'].includes(m.chat.type)){
+      await setting(env,'group_id',m.chat.id);
+      await send(env,m,'Группа подключена. Теперь отправьте /h или обычный вопрос.');return json({ok:true});
+    }
     if(!m||!allowed(m,c)||!['text','caption','photo','document','voice'].some(k=>m[k]))return json({ok:true});
     await recoverStale(env);
     await recordUser(env,m,update.update_id);

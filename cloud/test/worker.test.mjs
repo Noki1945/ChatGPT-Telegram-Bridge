@@ -116,5 +116,11 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   await desktop('heartbeat');
   assert.equal((await db.prepare('SELECT status FROM inbox WHERE id=300').first()).status,'interrupted');
   assert.equal((await db.prepare('SELECT status FROM inbox WHERE id=301').first()).status,'running');
+  update.update_id=400;update.message={message_id:1400,from:{id:8},chat:{id:-20,type:'supergroup'},text:'/connect'};await post();
+  assert.equal(JSON.parse((await db.prepare("SELECT value FROM settings WHERE key='group_id'").first()).value),-10);
+  update.update_id=401;update.message.from.id=7;await post();
+  assert.equal(JSON.parse((await db.prepare("SELECT value FROM settings WHERE key='group_id'").first()).value),-20);
+  update.update_id=402;update.message={message_id:1402,from:{id:7},chat:{id:-20,type:'group'},migrate_to_chat_id:-30};await post();
+  assert.equal(JSON.parse((await db.prepare("SELECT value FROM settings WHERE key='group_id'").first()).value),-30);
  }finally{await mf.dispose();}
 });
