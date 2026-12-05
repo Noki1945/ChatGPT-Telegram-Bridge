@@ -7,6 +7,7 @@ import httpx
 from .client import SchoolClient, GradeError, ManualLogin, SessionExpired
 from .core import PROMPT, changes, model_payload, report, verified_summary
 from .storage import GradeStore
+from .schedule import automatic_due
 from ..storage import data_dir
 from ..commands import reasoning_levels
 from ..cloud_agent import CloudAgent
@@ -90,6 +91,7 @@ class GradeMonitor:
                 if lease.get('school_session'):
                     self.vault.set('grade:session', lease['school_session'])
             else:
+                if not force and not automatic_due(time.time(), self.store.status().get("last_attempt")): return {"scheduled": True}
                 token = self.store.claim(force)
                 if not token: return {'busy': True}
             try:
@@ -137,7 +139,7 @@ class GradeMonitor:
     def mirror(self, result):
         # A local read cache only: D1 is authoritative when connected.
         sync_settings(self.vault, result)
-        self.vault.set('grade:status', {k: result[k] for k in ('enabled','mode','interval','checked','last_attempt','next_check','reports_after','active_executor','checking','error','diagnostic','pending','notifications') if k in result})
+        self.vault.set('grade:status', {k: result[k] for k in ('enabled','mode','interval','quota_alerts_configured','checked','last_attempt','next_check','reports_after','active_executor','checking','error','diagnostic','pending','notifications') if k in result})
         with self.store.lock, self.store.db:
             if 'snapshot' in result:
                 self.store.db.execute('UPDATE grade_state SET snapshot=?,revision=?,checked=?,error=?,notifications=? WHERE id=1',

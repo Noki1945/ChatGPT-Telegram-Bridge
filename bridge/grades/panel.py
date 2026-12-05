@@ -26,7 +26,7 @@ class GradePanel(QWidget):
         self.password = QLineEdit(); self.password.setEchoMode(QLineEdit.EchoMode.Password); form.addRow('Пароль дневника', self.password)
         self.enabled = QCheckBox('Включить мониторинг'); self.enabled.setChecked(saved.get('enabled', False)); form.addRow(self.enabled)
         self.ai = QCheckBox('Краткая сводка GPT (подписка не поддерживает жёсткий предел 500 токенов)'); self.ai.setChecked(saved.get('ai_brief', False)); form.addRow(self.ai)
-        self.interval = QSpinBox(); self.interval.setRange(900, 86400); self.interval.setSingleStep(900); self.interval.setValue(saved.get('interval', 900)); form.addRow('Проверять раз в N секунд', self.interval)
+        self.interval = QSpinBox(); self.interval.setRange(3600, 3600); self.interval.setValue(3600); form.addRow('09:00–17:00 МСК каждый час; иначе по запросу', self.interval)
         self.weight = QLineEdit(str(saved.get('five_weight', '10'))); form.addRow('Вес будущей пятёрки', self.weight)
         self.mode = QComboBox(); self.mode.addItem('Компьютер основной, облако — резерв', 'auto'); self.mode.addItem('Только компьютер', 'desktop'); self.mode.addItem('Только облако', 'cloud'); form.addRow('Режим мониторинга', self.mode)
         self.mode.setCurrentIndex(max(0, self.mode.findData(saved.get('mode', 'auto'))))

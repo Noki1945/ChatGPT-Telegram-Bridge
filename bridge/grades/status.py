@@ -1,8 +1,9 @@
 """Shared-settings projection and human-readable, credential-free monitor status."""
+from .schedule import automatic_due, next_slot
 import time
 from datetime import datetime, timezone, timedelta
 
-SHARED = ('enabled', 'mode', 'interval', 'five_weight', 'ai_brief', 'school', 'url', 'start', 'end')
+SHARED = ('enabled', 'mode', 'interval', 'schedule', 'five_weight', 'ai_brief', 'school', 'url', 'start', 'end')
 
 
 def sync_settings(vault, state):
@@ -17,7 +18,7 @@ def status_text(state, settings=None, now=None):
     settings = settings or {}; now = time.time() if now is None else now
     interval = int(state.get('interval', settings.get('interval', 900)))
     checked = state.get('checked')
-    stale = not checked or now-checked > max(1800, 2*interval)
+    stale = not checked or (automatic_due(now) and now-checked > max(7200, 2*interval))
     def stamp(value):
         return datetime.fromtimestamp(value, timezone(timedelta(hours=3))).strftime('%d.%m %H:%M МСК') if value else 'ещё не было'
     enabled = state.get('enabled', settings.get('enabled', False))
@@ -25,9 +26,12 @@ def status_text(state, settings=None, now=None):
     errors = {'manual_login': 'Нужен ручной вход в дневник.', 'incomplete_report': 'Неполный отчёт: прежние оценки сохранены.',
         'session_expired': 'Сессия истекла.', 'unavailable': 'Дневник или соединение недоступны.', 'owner_changed': 'Владелец изменён; требуется настройка.'}
     next_check = max(state.get('next_check') or 0, state.get('reports_after') or 0)
+    if next_check < now and not automatic_due(now): next_check = next_slot(now)
     lines = [f"Мониторинг: {'вкл' if enabled else 'выкл'} | обработчик: {executor}",
         'Последняя успешная: '+stamp(checked), 'Последняя попытка: '+stamp(state.get('last_attempt')),
         'Следующая: '+(stamp(next_check) if next_check else 'после запуска')]
+    lines.append('Автоматически: 09:00–17:00 МСК каждый час. В остальное время — /g4.')
+    if state.get('quota_alerts_configured') is False: lines.append('Квоты Cloudflare: нужен ключ Analytics Read для предупреждений.')
     if state.get('checking'): lines.append('Сейчас выполняется проверка.')
     elif enabled and next_check and now > next_check+120: lines.append('Проверка задерживается.')
     if enabled and stale: lines.append('⚠ Данные устарели.' if checked else '⚠ Оценки ещё не получены.')

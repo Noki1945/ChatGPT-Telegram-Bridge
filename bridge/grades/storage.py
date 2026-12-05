@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from .schedule import next_slot
 from .core import changes, report, stats, verified_summary
 
 SCHEMA = '''
@@ -87,7 +88,7 @@ class GradeStore:
                         self.db.execute('INSERT OR IGNORE INTO grade_outbox(id,revision,part,text) VALUES(?,?,?,?)',
                             (f'{revision}:{part}', revision, part, body))
             self.db.execute('UPDATE grade_state SET snapshot=?,revision=?,checked=?,next_check=?,error=NULL WHERE id=1',
-                (json.dumps(snapshot, ensure_ascii=False), revision, now, lease['expires']-600+interval))
+                (json.dumps(snapshot, ensure_ascii=False), revision, now, next_slot(lease['expires']-600)))
             self.db.execute('UPDATE grade_lease SET token=NULL,expires=0 WHERE token=?', (token,))
             return {'changed': bool(delta), 'text': text, 'changes': delta, 'revision': revision}
 
@@ -98,7 +99,7 @@ class GradeStore:
                 if code == 'manual_login' and previous != code:
                     self.db.execute('INSERT INTO grade_outbox(id,revision,part,text) VALUES(?,0,0,?)',
                         ('auth:'+uuid.uuid4().hex, 'Grade Monitor: нужен ручной вход в дневник. Откройте раздел «Оценки» в приложении. Попытки авторизации остановлены.'))
-                self.db.execute('UPDATE grade_state SET error=?,next_check=? WHERE id=1', (code, time.time()+900))
+                self.db.execute('UPDATE grade_state SET error=?,next_check=? WHERE id=1', (code, next_slot(time.time())))
                 self.db.execute('UPDATE grade_lease SET token=NULL,expires=0 WHERE token=?', (token,))
 
     def notifications(self, enabled=None):

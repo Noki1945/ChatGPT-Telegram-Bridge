@@ -1,3 +1,4 @@
+import {automaticDue,nextSlot} from './grade_schedule.mjs';
 import {split,encrypt,decrypt} from './core.mjs';
 import {GradeSchool,SchoolError} from './grade_school.mjs';
 const q=(env,sql,...args)=>env.DB.prepare(sql).bind(...args);
@@ -69,10 +70,10 @@ export async function gradeState(env,limit=3){
  const attempt=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_last_attempt'").first())?.value||'null');
  const active=c.mode==='cloud'?'cloud':c.mode==='desktop'?(Date.now()-desktopLast<90000?'desktop':'offline'):(Date.now()-desktopLast<90000?'desktop':'cloud');
  const cooldown=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_reports_after'").first())?.value||'0');
- return {...state,snapshot:state.snapshot?JSON.parse(state.snapshot):null,...c,reports_after:Math.max(c.reports_after||0,cooldown),config_revision:c.config_revision||0,last_attempt:attempt,active_executor:active,checking:!!(lease.token&&lease.expires>now()),history,model,diagnostic,pending:(await q(env,"SELECT COUNT(*) AS n FROM grade_outbox WHERE status IN ('pending','uncertain','sending')").first()).n};
+ return {...state,next_check:automaticDue(now(),attempt)?Math.floor(now()/3600)*3600:nextSlot(now()),quota_alerts_configured:!!(env.CLOUDFLARE_ANALYTICS_TOKEN&&env.CLOUDFLARE_ACCOUNT_ID),snapshot:state.snapshot?JSON.parse(state.snapshot):null,...c,reports_after:Math.max(c.reports_after||0,cooldown),config_revision:c.config_revision||0,last_attempt:attempt,active_executor:active,checking:!!(lease.token&&lease.expires>now()),history,model,diagnostic,pending:(await q(env,"SELECT COUNT(*) AS n FROM grade_outbox WHERE status IN ('pending','uncertain','sending')").first()).n};
 }
 async function claim(env,force=false){
- const state=await gradeState(env,0);if(!state.enabled||(!force&&state.next_check>now())||state.reports_after>now())return null;
+ const state=await gradeState(env,0);if(!state.enabled||(!force&&(state.next_check>now()||!automaticDue(now(),state.last_attempt)))||state.reports_after>now())return null;
  const token=crypto.randomUUID(),r=await q(env,'UPDATE grade_lease SET token=?,expires=? WHERE id=1 AND expires<?',token,now()+600,now()).run();
  if(!r.meta.changes)return null;await put(env,'grade_last_attempt',now());return {token,snapshot:state.snapshot};
 }
@@ -84,7 +85,7 @@ export async function gradeCommit(env,token,snapshot,schoolSession=null){
  for(const s of snapshot.subjects)for(const m of s.marks){const old=dates.get(m.key);if(!m.set_date&&old?.value===m.value&&old?.lesson_date===m.lesson_date)m.set_date=old.set_date;}
  const delta=gradeChanges(state.snapshot,snapshot),revision=state.revision+(delta.length?1:0),text=gradeReport(snapshot,delta,false,state.five_weight||'10',state.snapshot),checked=now();
  // Align to the Cron grid; finish-time+900 would accidentally skip every other tick.
- const interval=Math.max(900,Number(state.interval)||900),nextCheck=(Math.floor((lease.expires-600)/interval)+1)*interval;
+ const interval=Math.max(900,Number(state.interval)||900),nextCheck=nextSlot(lease.expires-600);
  const valid='EXISTS(SELECT 1 FROM grade_lease WHERE id=1 AND token=?)',queries=[q(env,`UPDATE grade_state SET snapshot=?,revision=?,checked=?,next_check=?,error=NULL WHERE id=1 AND revision=? AND ${valid}`,JSON.stringify(snapshot),revision,checked,nextCheck,state.revision,token)];
  if(delta.length){queries.push(q(env,`INSERT OR IGNORE INTO grade_history SELECT ?,?,?,?,?,? WHERE ${valid}`,revision,JSON.stringify(snapshot),JSON.stringify(delta),text,JSON.stringify(Object.fromEntries(snapshot.subjects.map(s=>[s.name,gradeStats(s,state.five_weight||'10')]))),checked,token));if(state.notifications)split(text,3800).forEach((part,index)=>queries.push(q(env,`INSERT OR IGNORE INTO grade_outbox(id,revision,part,text) SELECT ?,?,?,? WHERE ${valid}`,revision+':'+index,revision,index,part,token)));}
  if(schoolSession){queries.push(q(env,`INSERT OR REPLACE INTO settings SELECT ?,? WHERE ${valid}`,'grade_session',JSON.stringify(await encrypt(schoolSession,env.CREDENTIAL_KEY)),token));queries.push(q(env,`INSERT OR REPLACE INTO settings SELECT ?,? WHERE ${valid}`,'grade_blocked','false',token));}
@@ -96,7 +97,7 @@ async function fail(env,token,error){
  if(!['manual_login','session_expired','incomplete_report','unavailable'].includes(error))error='unavailable';
  const queries=[];
  if(error==='manual_login')queries.push(q(env,"INSERT INTO grade_outbox(id,revision,part,text) SELECT ?,0,0,? WHERE EXISTS(SELECT 1 FROM grade_lease WHERE token=?) AND EXISTS(SELECT 1 FROM grade_state WHERE error IS NULL OR error<>?)",'auth:'+crypto.randomUUID(),'Grade Monitor: нужен ручной вход в дневник. Откройте раздел «Оценки» в приложении. Попытки авторизации остановлены.',token,error));
- queries.push(q(env,'UPDATE grade_state SET error=?,next_check=? WHERE id=1 AND EXISTS(SELECT 1 FROM grade_lease WHERE token=?)',error,now()+900,token),q(env,'UPDATE grade_lease SET token=NULL,expires=0 WHERE token=?',token));await env.DB.batch(queries);
+ queries.push(q(env,'UPDATE grade_state SET error=?,next_check=? WHERE id=1 AND EXISTS(SELECT 1 FROM grade_lease WHERE token=?)',error,nextSlot(now()),token),q(env,'UPDATE grade_lease SET token=NULL,expires=0 WHERE token=?',token));await env.DB.batch(queries);
  if(error==='manual_login')await env.JOBS.send({grade_delivery:true});
 }
 export async function gradeEndpoint(request,env,host){
@@ -116,7 +117,7 @@ export async function gradeEndpoint(request,env,host){
   if(p.expected_revision!==undefined&&p.expected_revision!==(c.config_revision||0))return {status:409,body:{error:'Settings changed; reload before saving',current:c}};
   if(!['auto','desktop','cloud'].includes(p.mode)||typeof p.enabled!=='boolean'||!(Number(p.interval)>=900&&Number(p.interval)<=86400)||!(Number(p.five_weight)>0&&Number(p.five_weight)<=10000))return {status:400,body:{error:'Invalid settings'}};
   if(p.url!==undefined){try{const u=new URL(p.url);if(u.protocol!=='https:'||u.pathname!=='/'||u.search||u.hash||u.username||u.password)throw Error();}catch{return {status:400,body:{error:'HTTPS diary URL required'}};}}
-  c={...c,enabled:p.enabled,mode:p.mode,interval:Number(p.interval),five_weight:String(p.five_weight),school:p.school,url:p.url||c.url||'https://sgo.spb-school.gazprom.ru',ai_brief:p.ai_brief===undefined?!!c.ai_brief:!!p.ai_brief};
+  c={...c,enabled:p.enabled,mode:p.mode,interval:3600,schedule:"moscow_hourly",five_weight:String(p.five_weight),school:p.school,url:p.url||c.url||'https://sgo.spb-school.gazprom.ru',ai_brief:p.ai_brief===undefined?!!c.ai_brief:!!p.ai_brief};
   const owner=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='user_id'").first())?.value||'null');
   if(!Number.isSafeInteger(owner)||owner<=0)return {status:400,body:{error:'Positive owner User ID required'}};
   if(c.owner&&c.owner!==owner)return {status:409,body:{error:'Grade owner changed; reset explicitly'}};
@@ -145,9 +146,11 @@ export async function gradeEndpoint(request,env,host){
 export function gradeStatusText(state,time=now()){
  const stamp=v=>v?new Date(v*1000).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'ещё не было';
  const executor={desktop:'компьютер',cloud:'облако',offline:'компьютер не на связи'}[state.active_executor]||'не подтверждён';
- const next=Math.max(state.next_check||0,state.reports_after||0),stale=!state.checked||time-state.checked>Math.max(1800,2*(state.interval||900));
+ let next=Math.max(state.next_check||0,state.reports_after||0);if(next<time&&!automaticDue(time))next=nextSlot(time);const stale=!state.checked||(automaticDue(time)&&time-state.checked>7200);
  const lines=[`Мониторинг: ${state.enabled?'вкл':'выкл'} | обработчик: ${executor}`,'Последняя успешная: '+stamp(state.checked),'Последняя попытка: '+stamp(state.last_attempt),'Следующая: '+(next?stamp(next):'после запуска')];
  if(state.checking)lines.push('Сейчас выполняется проверка.');else if(state.enabled&&next&&time>next+120)lines.push('Проверка задерживается.');
+ lines.push('Автоматически: 09:00–17:00 МСК каждый час. В остальное время — /g4.');
+ if(state.quota_alerts_configured===false)lines.push('Квоты Cloudflare: нужен ключ Analytics Read для предупреждений.');
  if(state.enabled&&stale)lines.push(state.checked?'⚠ Данные устарели.':'⚠ Оценки ещё не получены.');
  if(state.reports_after>time)lines.push('Пауза: дневник ограничил запросы отчётов.');
  const errors={manual_login:'Нужен ручной вход в дневник.',incomplete_report:'Неполный отчёт: прежние оценки сохранены.',session_expired:'Сессия истекла.',unavailable:'Дневник или соединение недоступны.'};
@@ -176,6 +179,7 @@ export async function gradeCheck(env,force=false){
  if(c.mode!=='cloud'&&Date.now()-desktopLast<90000){if(force)await put(env,'grade_force',true);return;}
  if((await q(env,"SELECT value FROM settings WHERE key='grade_blocked'").first())?.value==='true')return;
  const lease=await claim(env,force);if(!lease)return;
+ if(force)await put(env,'grade_force',false);
  let client;
  try{
   const saved=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_session'").first())?.value||'null');

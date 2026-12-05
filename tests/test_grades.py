@@ -30,10 +30,10 @@ def test_shared_settings_sync_preserves_local_secrets_and_browser_preferences():
 def test_status_distinguishes_stale_delayed_running_and_report_pause():
     from bridge.grades.status import status_text
     state={'enabled':True,'checked':100,'last_attempt':200,'next_check':1000,'interval':900,'active_executor':'cloud'}
-    text=status_text(state,now=4000)
+    text=status_text(state,now=36000)
     assert 'Данные устарели' in text and 'задерживается' in text and 'облако' in text and 'МСК' in text
-    state.update(checked=3990,checking=True,reports_after=5000)
-    text=status_text(state,now=4000)
+    state.update(checked=35990,checking=True,reports_after=37000)
+    text=status_text(state,now=36000)
     assert 'устарели' not in text and 'выполняется' in text and 'ограничил' in text
 
 

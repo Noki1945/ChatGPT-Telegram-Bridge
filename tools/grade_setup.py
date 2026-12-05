@@ -63,7 +63,7 @@ def main():
             expected_revision=current.json().get('config_revision',0),reports_after=v.get('grade:reports_after',0),resume=args.cloud_secrets))
         if r.status_code!=200: raise SystemExit('Облачная конфигурация не подтверждена; значения не выводятся.')
         from bridge.grades.status import sync_settings
-        sync_settings(v,r.json()['settings'])
+        settings=sync_settings(v,r.json()['settings'])
     print('Grade Monitor configured; interval',settings['interval'],'seconds; mode',settings['mode'],'; enabled',settings.get('enabled',False))
 
 

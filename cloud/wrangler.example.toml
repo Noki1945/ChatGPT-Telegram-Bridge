@@ -5,7 +5,7 @@ workers_dev = true
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["0 * * * *"]
 
 [[d1_databases]]
 binding = "DB"

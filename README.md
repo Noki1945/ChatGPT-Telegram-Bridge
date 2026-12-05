@@ -1,8 +1,8 @@
 # ChatGPT Telegram Bridge
 
-Версия **2.0**: Grade Monitor с проверкой дневника раз в 15 минут, общими настройками ПК/облака и подробным состоянием мониторинга. [Изменения 2.0](docs/RELEASE-2.0.md) · [Настройка оценок](docs/GRADE_MONITOR.md).
+Версия **2.1**: проверки оценок каждый час с 09:00 до 17:00 МСК, вне расписания — по запросу. Добавлены предупреждения о квотах Cloudflare при остатке 50% и 11% (нужен ключ Analytics Read). [Изменения 2.1](docs/RELEASE-2.1.md) · [Настройка оценок](docs/GRADE_MONITOR.md).
 
-Приложение для Windows 11 x64 с дополнительным облачным резервом Cloudflare: Telegram Bot API → очередь → официальный Sign in with ChatGPT → Responses API. Версия 2.0.0. Python 3.13, PySide6, aiogram, httpx, SQLite, DPAPI и faster-whisper; облако — Workers, D1 и Queues.
+Приложение для Windows 11 x64 с дополнительным облачным резервом Cloudflare: Telegram Bot API → очередь → официальный Sign in with ChatGPT → Responses API. Версия 2.1.0. Python 3.13, PySide6, aiogram, httpx, SQLite, DPAPI и faster-whisper; облако — Workers, D1 и Queues.
 
 В 1.1: отдельное сохранение промпта для всех диалогов без остановки бота, восстановление стандартного текста, подключение новой группы командой `/connect@YOUR_BOT_USERNAME` в режиме резерва и ссылки в ответах только по явной просьбе. В приложение встроена [инструкция установки Cloudflare](docs/HOSTING.md) с оценкой бесплатных квот и примером нагрузки. [Все изменения 1.1](docs/RELEASE-1.1.md).
 

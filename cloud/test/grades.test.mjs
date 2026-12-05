@@ -10,8 +10,8 @@ const snapshot=()=>({period:'2026-09-01/2027-01-10',complete:true,warnings:[],su
 
 test('status exposes stale data, active executor, next attempt and report cooldown',()=>{
  const state={enabled:true,checked:100,last_attempt:200,next_check:1000,interval:900,active_executor:'cloud'};
- assert.match(gradeStatusText(state,4000),/Данные устарели/);assert.match(gradeStatusText(state,4000),/задерживается/);
- assert.match(gradeStatusText({...state,checked:3990,checking:true,reports_after:5000},4000),/Сейчас выполняется/);
+ assert.match(gradeStatusText(state,36000),/Данные устарели/);assert.match(gradeStatusText(state,36000),/задерживается/);
+ assert.match(gradeStatusText({...state,checked:35990,checking:true,reports_after:37000},36000),/Сейчас выполняется/);
 });
 
 test('exact cloud arithmetic, missing coefficients, strict 4.5 and metadata-only enrichment',()=>{
@@ -41,7 +41,7 @@ test('shared D1 lease, fencing, durable history, owner-only commands and no chan
   const config={enabled:true,mode:'auto',interval:900,five_weight:'10',school:1,ai_brief:true};
   let saved=await(await api('configure',{...config,expected_revision:0})).json();assert.equal(saved.config_revision,1);
   assert.equal((await api('configure',{...config,interval:1800,expected_revision:0})).status,409);
-  assert.equal((await(await api('state')).json()).interval,900);
+  assert.equal((await(await api('state')).json()).interval,3600);
   const race=await Promise.all([api('configure',{...config,expected_revision:1}),api('configure',{...config,expected_revision:1})]);
   assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
   assert.equal((await(await api('state')).json()).config_revision,2);

@@ -1,3 +1,4 @@
+import {quotaCheck,quotaDeliver} from './usage_quotas.mjs';
 import {HELP,allowed,command,normalize,split,levels,effort,instructions,cite,context,b64,encrypt,decrypt} from './core.mjs';
 import {dayKey,messageLimit,validQuota} from './quota.mjs';
 import {extractDiagram} from './diagram.mjs';
@@ -271,7 +272,7 @@ async function bootstrap(env,payload){
   await setting(env,'ready',true);return {ok:true};
 }
 export default {
-  async scheduled(controller,env,ctx){ctx.waitUntil(gradeCheck(env).then(()=>env.JOBS.send({grade_delivery:true})));},
+  async scheduled(controller,env,ctx){ctx.waitUntil(Promise.allSettled([quotaCheck(env),gradeCheck(env).then(()=>env.JOBS.send({grade_delivery:true}))]));},
   async fetch(request,env){
     const url=new URL(request.url);
     if(url.pathname.startsWith('/grades/')){
@@ -444,6 +445,7 @@ export default {
     for(const item of batch.messages){
       if(item.body.grade_probe){await gradeModelProbe(env,models,token);item.ack();continue;}
       if(item.body.grade){try{await gradeCheck(env,!!item.body.force);}catch{}item.ack();continue;}
+      if(item.body.quota_delivery){try{await quotaDeliver(env,telegram);}catch{}item.ack();continue;}
       if(item.body.grade_delivery){try{await gradeDeliver(env,telegram,models,token);}catch{}item.ack();continue;}
       if(item.body.history_index){await setting(env,'history_indexed',await indexLegacy(env));item.ack();continue;}
       if(item.body.catalog){
