@@ -7,3 +7,4 @@ Pillow>=11
 pypdf>=5
 python-docx>=1.1
 faster-whisper>=1.2,<2
+websockets==17.4

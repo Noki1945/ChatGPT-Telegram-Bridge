@@ -1,5 +1,5 @@
 import {EDUCATION_PROMPT} from './education.mjs';
-export const HELP = '/0 — новый диалог\n/название — открыть\n/название | вопрос — открыть и спросить\n/l список · /l @ник — созданные участником диалоги\n/l @ник ID — история диалога · /n имя — переименовать\n/m модели · /t усилие · /w кратко\n/q дневной лимит · /s стоп · /h помощь';
+export const HELP = '/0 — новый диалог\n/название — открыть\n/название | вопрос — открыть и спросить\n/l список · /l @ник — созданные участником диалоги\n/l @ник ID — история диалога · /n имя — переименовать\n/m модели · /t усилие · /w кратко\n/q дневной лимит · /s стоп · /h помощь\n/gm — меню оценок (личный чат владельца)';
 export const DEFAULT_PROMPT = 'Отвечай обычным текстом, кратко и по существу. Подробное объяснение давай по слову «подробно». Не генерируй изображения без прямого запроса. По просьбе напоминай команды Telegram-моста.';
 export function allowed(m, c) {
   const u=m?.from, chat=m?.chat;
@@ -10,8 +10,8 @@ export function allowed(m, c) {
 export const normalize = x => x.normalize('NFKC').toLocaleLowerCase().trim().replace(/\s+/gu,' ');
 export function command(text) {
   if (!text.startsWith('/')) return null;
-  const m=text.match(/^\/([a-z]+|\d+)(?:@\w+)?(?:\s+([\s\S]*))?$/u);
-  if (m && (/^\d+$/.test(m[1]) || ['h','start','l','s','m','t','w','n','q'].includes(m[1]))) return [m[1],m[2]||''];
+  const m=text.match(/^\/(g[1-7]|[a-z]+|\d+)(?:@\w+)?(?:\s+([\s\S]*))?$/u);
+  if (m && (/^\d+$/.test(m[1]) || /^g[1-7]$/.test(m[1]) || ['h','start','l','s','m','t','w','n','q','g','ga','gc','gu','gh','gn','gs','gm'].includes(m[1]))) return [m[1],m[2]||''];
   const [title,...parts]=text.slice(1).split('|');
   return ['title',[title.trim(),parts.join('|').trim()]];
 }

@@ -50,6 +50,7 @@ class BridgeBot:
         self.active_chat = None
         self.bot = None
         self.limit_paused = False
+        self.grade_monitor = None
 
     def allowed(self, msg):
         return authorized(msg, self.store.get('user_id'), self.store.get('group_id'), self.store.get('group_all', False))
@@ -176,8 +177,17 @@ class BridgeBot:
             raise ValueError('Запрос сохранён для другого аккаунта. Переключите аккаунт и отправьте его повторно.')
         text = '\n'.join(m.get('text') or m.get('caption') or '' for m in messages).strip()
         command = parse_command(text)
+        from .grades.service import COMMANDS, HELP as GRADE_HELP
+        if command and command[0] in COMMANDS:
+            if chat != self.store.get('user_id') or msg.get('from', {}).get('id') != self.store.get('user_id') or msg['chat'].get('type') != 'private':
+                await self.send(chat, 'Оценки доступны только владельцу в личном чате бота.', mid)
+            elif self.grade_monitor:
+                await self.send(chat, await self.grade_monitor.command(*command), mid)
+            else:
+                await self.send(chat, 'Grade Monitor ещё не настроен в приложении.', mid)
+            return
         if command and command[0] in ('h', 'start'):
-            await self.send(chat, HELP, mid)
+            await self.send(chat, HELP+'\n\n'+GRADE_HELP+' (только личный чат владельца)', mid)
             return
         if command and command[0] == 'l':
             dialogs = self.store.rows('SELECT id,title FROM dialogs WHERE chat=? AND account=? ORDER BY id DESC LIMIT 40', (chat, account))

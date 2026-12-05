@@ -7,9 +7,9 @@ import {build} from 'esbuild';
 
 test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
  const requests=[];
- const bundle=await build({entryPoints:[fileURLToPath(new URL('../src/worker.mjs',import.meta.url))],bundle:true,write:false,format:'esm'});
+ const bundle=await build({entryPoints:[fileURLToPath(new URL('../src/worker.mjs',import.meta.url))],bundle:true,write:false,format:'esm',external:['node:crypto']});
  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:bundle.outputFiles[0].text,
-  compatibilityDate:'2026-11-30',d1Databases:['DB'],queueProducers:{JOBS:'testqueue'},
+  compatibilityDate:'2026-11-30',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],queueProducers:{JOBS:'testqueue'},
   queueConsumers:{testqueue:{maxBatchSize:1,maxRetries:0,maxConcurrency:1}},
   bindings:{DESKTOP_SECRET:'test-desktop',ADMIN_SECRET:'test-admin',WEBHOOK_SECRET:'test-webhook',TELEGRAM_TOKEN:'test-token',CREDENTIAL_KEY:btoa(String.fromCharCode(...new Uint8Array(32)))},
   outboundService:async request=>{

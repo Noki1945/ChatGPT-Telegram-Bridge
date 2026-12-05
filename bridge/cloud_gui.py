@@ -110,6 +110,10 @@ class CloudWindow(QMainWindow):
         self.effort.currentIndexChanged.connect(lambda i: self.cloud_effort.setCurrentIndex(i))
         self.button(cloud_content, 'Сохранить общую модель и усилие', self.save_settings)
         self.button(cloud_content, 'Общие инструкции, интернет и пользователи', self.open_shared_settings)
+        from .grades.panel import GradePanel
+        self.grade_panel = GradePanel(self.runtime)
+        self.grade_tab = QScrollArea(); self.grade_tab.setWidgetResizable(True); self.grade_tab.setWidget(self.grade_panel)
+        self.tabs.addTab(self.grade_tab, 'Оценки')
         self.model.setToolTip('Модель для новых диалогов. Чтобы изменить существующие, отметьте флажок применения ко всем диалогам перед сохранением.')
         self.effort.setToolTip('Доступные уровни берутся из каталога выбранной модели. low — минимальное усилие для GPT-6.1 Sol.')
         self.store.set('theme', 0)

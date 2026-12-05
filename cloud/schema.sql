@@ -20,3 +20,10 @@ CREATE TABLE IF NOT EXISTS message_authors(message INTEGER PRIMARY KEY,chat INTE
 CREATE INDEX IF NOT EXISTS message_authors_user ON message_authors(chat,user_id,message);
 CREATE TABLE IF NOT EXISTS dialog_creators(chat INTEGER,dialog INTEGER,user_id INTEGER,PRIMARY KEY(chat,dialog));
 CREATE TABLE IF NOT EXISTS job_metrics(job INTEGER PRIMARY KEY,received_ms INTEGER,started_ms INTEGER,finished_ms INTEGER,first_token_ms INTEGER,inference_ms INTEGER,dispatch_ms INTEGER,executor TEXT);
+
+CREATE TABLE IF NOT EXISTS grade_state(id INTEGER PRIMARY KEY CHECK(id=1),snapshot TEXT,revision INTEGER NOT NULL DEFAULT 0,checked REAL,next_check REAL NOT NULL DEFAULT 0,error TEXT,notifications INTEGER NOT NULL DEFAULT 1);
+INSERT OR IGNORE INTO grade_state(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS grade_lease(id INTEGER PRIMARY KEY CHECK(id=1),token TEXT,expires REAL NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO grade_lease(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS grade_history(revision INTEGER PRIMARY KEY,snapshot TEXT NOT NULL,changes TEXT NOT NULL,report TEXT NOT NULL,averages TEXT NOT NULL,created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS grade_outbox(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,part INTEGER NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',message_id INTEGER,attempts INTEGER NOT NULL DEFAULT 0,next_attempt REAL NOT NULL DEFAULT 0);

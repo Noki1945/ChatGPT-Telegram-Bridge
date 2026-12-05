@@ -45,8 +45,10 @@ def add_private(value):
         add(value)
 
 for key, value in data.items():
-    if key.startswith('cloud:'):
+    if key.startswith('cloud:') or key in ('grade:credentials', 'grade:session'):
         add_private(value)
+    if key in ('grade:owner', 'grade:student') and value is not None:
+        add(str(value))
 for key, value in data.items():
     if key == 'telegram' and value:
         add(value)

@@ -1,0 +1,2 @@
+# Optional headed fallback. Install Chromium separately with playwright install chromium.
+playwright==1.65.3

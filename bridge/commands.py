@@ -1,7 +1,8 @@
 import re
 import unicodedata
 
-RESERVED = {'h', 'start', 'l', 's', 'm', 't', 'w', 'n'}
+RESERVED = {'h', 'start', 'l', 's', 'm', 't', 'w', 'n', 'g', 'ga', 'gc', 'gu', 'gh', 'gn', 'gs'}
+RESERVED.update({'gm', *(f'g{i}' for i in range(1,8))})
 
 
 def normalize_title(title):
@@ -11,7 +12,7 @@ def normalize_title(title):
 def parse_command(text):
     if not text.startswith('/'):
         return None
-    match = re.fullmatch(r'/([a-z]+|\d+)(?:@\w+)?(?:\s+(.*))?', text, re.S)
+    match = re.fullmatch(r'/(g[1-7]|[a-z]+|\d+)(?:@\w+)?(?:\s+(.*))?', text, re.S)
     if match and (match[1] in RESERVED or match[1].isdigit()):
         return match[1], match[2] or ''
     title, sep, prompt = text[1:].partition('|')

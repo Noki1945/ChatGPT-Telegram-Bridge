@@ -4,6 +4,7 @@ import {extractDiagram} from './diagram.mjs';
 import {recordUser,attribute,creator,historyCommand,indexLegacy} from './history.mjs';
 import {schoolQuery,searchTool} from './education.mjs';
 import {formatAnswer} from './answer_style.mjs';
+import {gradeEndpoint,gradeCommand,gradeCheck,gradeDeliver,gradeModelProbe,GRADE_COMMANDS,GRADE_HELP} from './grades.mjs';
 class PublicError extends Error {}
 const API='https://api.openai.com/v1';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
@@ -169,6 +170,7 @@ async function process(env,messages,c,job){
   const m=messages[0],chat=m.chat.id,account=c.account;
   let text=messages.map(m=>m.text||m.caption||'').filter(Boolean).join('\n').trim();
   const cmd=command(text);
+  if(cmd&&GRADE_COMMANDS.includes(cmd[0]))return send(env,m,await gradeCommand(env,m,c,cmd));
   if(cmd&&['h','start'].includes(cmd[0])){
     const interrupted=await q(env,"SELECT COUNT(*) AS n FROM inbox WHERE chat=? AND status='interrupted'",chat).first();
     return send(env,m,HELP+(interrupted.n?'\n\nЕсть прерванные запросы: '+interrupted.n+'. Они не повторялись автоматически. Если ответа не было, повторите нужный запрос вручную.':''));
@@ -269,8 +271,13 @@ async function bootstrap(env,payload){
   await setting(env,'ready',true);return {ok:true};
 }
 export default {
+  async scheduled(controller,env,ctx){ctx.waitUntil(gradeCheck(env).then(()=>env.JOBS.send({grade_delivery:true})));},
   async fetch(request,env){
     const url=new URL(request.url);
+    if(url.pathname.startsWith('/grades/')){
+      try{const result=await gradeEndpoint(request,env);return json(result.body,result.status||200);}
+      catch{return json({error:'Grade request failed'},400);}
+    }
     if(url.pathname==='/health'&&request.method==='GET')return json({ok:true,mode:'cloud-webhook',configured:!!(await config(env)).ready});
     if(url.pathname==='/admin/status'&&request.method==='GET'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
@@ -435,6 +442,9 @@ export default {
   },
   async queue(batch,env){
     for(const item of batch.messages){
+      if(item.body.grade_probe){await gradeModelProbe(env,models,token);item.ack();continue;}
+      if(item.body.grade){try{await gradeCheck(env,!!item.body.force);}catch{}item.ack();continue;}
+      if(item.body.grade_delivery){try{await gradeDeliver(env,telegram,models,token);}catch{}item.ack();continue;}
       if(item.body.history_index){await setting(env,'history_indexed',await indexLegacy(env));item.ack();continue;}
       if(item.body.catalog){
         try{await setting(env,'model_catalog',(await models(env,true)).map(m=>({slug:m.slug,display_name:m.display_name,supported_reasoning_levels:m.supported_reasoning_levels,default_reasoning_level:m.default_reasoning_level})));await setting(env,'catalog_at',Date.now());await setting(env,'catalog_state','done');}

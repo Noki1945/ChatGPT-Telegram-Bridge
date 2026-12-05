@@ -27,6 +27,9 @@ class Runtime:
         self.auth = Auth(self.store, self.vault)
         self.inference = Inference(self.auth, self.store)
         self.bot = BridgeBot(self.store, self.vault, self.auth, self.inference, notify)
+        from .grades.service import GradeMonitor
+        self.grade_monitor = GradeMonitor(self.vault, self.store.get('user_id'), self.auth, self.inference)
+        self.bot.grade_monitor = self.grade_monitor
         self.cloud_agent = CloudAgent(self.vault, notify)
         self.bot_future = None
 
@@ -36,7 +39,25 @@ class Runtime:
     def start(self):
         if self.bot_future and not self.bot_future.done():
             raise ValueError('Бот уже запущен.')
-        self.bot_future = self.submit(self.cloud_agent.run() if self.vault.get('cloud:connection') else self.bot.run())
+        async def run():
+            self.grade_monitor.owner = self.store.get('user_id')
+            async def reconnect():
+                delay = 5
+                while True:
+                    try:
+                        await (self.cloud_agent.run() if self.vault.get('cloud:connection') else self.bot.run())
+                    except asyncio.CancelledError: raise
+                    except Exception:
+                        self.grade_monitor.last_error = 'unavailable'
+                    await asyncio.sleep(delay)
+                    delay = min(delay*2, 60)
+            tasks = [asyncio.create_task(reconnect()),
+                     asyncio.create_task(self.grade_monitor.run())]
+            try: await asyncio.gather(*tasks)
+            finally:
+                for task in tasks: task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        self.bot_future = self.submit(run())
         return self.bot_future
 
     def stop(self):

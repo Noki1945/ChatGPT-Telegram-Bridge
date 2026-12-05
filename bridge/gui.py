@@ -56,7 +56,7 @@ class Window(QMainWindow):
         layout = QHBoxLayout(root)
         layout.setContentsMargins(18, 18, 18, 18)
         self.nav = QListWidget()
-        self.nav.addItems(['Главная', 'Диалоги', 'Настройки', 'Журнал событий'])
+        self.nav.addItems(['Главная', 'Диалоги', 'Настройки', 'Журнал событий', 'Оценки'])
         self.nav.setFixedWidth(190)
         layout.addWidget(self.nav)
         self.pages = QStackedWidget()
@@ -68,6 +68,9 @@ class Window(QMainWindow):
         self.logs = QTextEdit()
         self.logs.setReadOnly(True)
         self.pages.addWidget(self.logs)
+        from .grades.panel import GradePanel
+        self.grade_panel = GradePanel(self.runtime)
+        self.grade_tab = QScrollArea(); self.grade_tab.setWidgetResizable(True); self.grade_tab.setWidget(self.grade_panel); self.pages.addWidget(self.grade_tab)
         self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.nav.setCurrentRow(0)
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
@@ -512,6 +515,10 @@ def main():
         window = Window()
     if '--minimized' not in sys.argv:
         window.show()
+    if '--grades-settings' in sys.argv:
+        if hasattr(window, 'servers'):
+            window.servers.setCurrentIndex(0); window.tabs.setCurrentWidget(window.grade_tab)
+        else: window.nav.setCurrentRow(4)
     if '--smoke-test' in sys.argv:
         QTimer.singleShot(1500, window.quit)
     return app.exec()
