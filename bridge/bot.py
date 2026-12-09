@@ -6,14 +6,15 @@ import time
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter, TelegramUnauthorizedError, TelegramConflictError
-from aiogram.types import ReplyParameters
+from aiogram.types import ReplyParameters, InlineKeyboardMarkup
+from .bot_menu import page as menu_page, callback_message, model_markup
 
 from .inference import context_window, InferenceError
 from .media import Media
 from .commands import parse_command, reasoning_levels, resolve_effort
 
 log = logging.getLogger('bridge')
-HELP = '/0 — новый диалог\n/название — открыть диалог\n/название | вопрос — открыть и спросить\nОбычный текст — продолжить текущий\n/l список · /n имя — переименовать\n/m модели · /t усилие · /w кратко\n/s стоп · /h помощь'
+HELP = '/0 — новый диалог\n/номер или /название — открыть диалог\n/название | вопрос — открыть и спросить\nОбычный текст — продолжить текущий\n/l список · /n имя — переименовать\n/m модели · /t усилие · /w кратко\n/g оценки · /s стоп · /h помощь\n/settings — настройки с кнопками\n/account — аккаунт нейросети · /diary — дневник'
 
 
 def authorized(msg, user, group, group_all=False):
@@ -55,11 +56,11 @@ class BridgeBot:
     def allowed(self, msg):
         return authorized(msg, self.store.get('user_id'), self.store.get('group_id'), self.store.get('group_all', False))
 
-    async def send(self, chat, text, reply=None, did=None):
+    async def send(self, chat, text, reply=None, did=None, markup=None):
         for chunk in split_text(text):
             for attempt in range(3):
                 try:
-                    sent = await self.bot.send_message(chat, chunk, reply_parameters=(
+                    sent = await self.bot.send_message(chat, chunk, reply_markup=InlineKeyboardMarkup.model_validate(markup) if markup else None, reply_parameters=(
                         ReplyParameters(message_id=reply, allow_sending_without_reply=True) if reply else None))
                     if did:
                         self.store.link(chat, sent.message_id, did)
@@ -88,9 +89,16 @@ class BridgeBot:
             while self.running:
                 try:
                     updates = await self.bot.get_updates(offset=self.store.get('offset', 0), timeout=25,
-                                                        allowed_updates=['message'])
+                                                        allowed_updates=['message','callback_query'])
                     for update in updates:
-                        msg = update.model_dump(mode='json', by_alias=True, exclude_none=True).get('message')
+                        payload = update.model_dump(mode='json', by_alias=True, exclude_none=True)
+                        msg = payload.get('message')
+                        if query := payload.get('callback_query'):
+                            candidate = callback_message(query)
+                            permitted = candidate and self.allowed(candidate)
+                            try: await self.bot.answer_callback_query(query['id'],text=None if permitted else 'Откройте личный чат и /settings.')
+                            except Exception: pass
+                            msg = candidate if permitted else None
                         if msg and self.allowed(msg):
                             if not any(msg.get(k) for k in ('text', 'caption', 'photo', 'document', 'voice')):
                                 self.store.set('offset', update.update_id + 1)
@@ -177,6 +185,16 @@ class BridgeBot:
             raise ValueError('Запрос сохранён для другого аккаунта. Переключите аккаунт и отправьте его повторно.')
         text = '\n'.join(m.get('text') or m.get('caption') or '' for m in messages).strip()
         command = parse_command(text)
+        menu = menu_page('settings' if command and command[0] == 'start' else command[0] if command else '')
+        if menu:
+            if msg['chat'].get('type') != 'private' or msg.get('from', {}).get('id') != self.store.get('user_id'):
+                await self.send(chat, 'Личные настройки открываются в личном чате с ботом. Подключения нескольких пользователей пока не включены.', mid)
+            else:
+                await self.send(chat, menu[0], mid, markup=menu[1])
+            return
+        if command and command[0] == 'q':
+            await self.send(chat, 'В автономном режиме общего счётчика облачных квот нет. Ограничения подключённой нейросети сохраняются.', mid)
+            return
         from .grades.service import COMMANDS, HELP as GRADE_HELP
         if command and command[0] in COMMANDS:
             if chat != self.store.get('user_id') or msg.get('from', {}).get('id') != self.store.get('user_id') or msg['chat'].get('type') != 'private':
@@ -229,7 +247,7 @@ class BridgeBot:
                 models = await self.inference.models()
                 if name == 'm':
                     if not arg:
-                        await self.send(chat, '\n'.join(f"/m {i+1} — {m.get('display_name', m['slug'])}" for i, m in enumerate(models)), mid)
+                        await self.send(chat, '\n'.join(f"/m {i+1} — {m.get('display_name', m['slug'])}" for i, m in enumerate(models)), mid, markup=model_markup(models) if msg['chat'].get('type') == 'private' else None)
                     else:
                         if not arg.isdigit() or not 1 <= int(arg) <= len(models):
                             raise ValueError('Выберите номер из /m.')

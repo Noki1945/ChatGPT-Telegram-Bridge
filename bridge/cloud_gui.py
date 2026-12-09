@@ -6,12 +6,13 @@ from PySide6.QtGui import QColor, QPainter, QPixmap, QIcon
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QLineEdit, QTextEdit, QComboBox, QCheckBox,
     QFormLayout, QMessageBox, QSystemTrayIcon, QMenu, QTabWidget, QScrollArea,
-    QTableWidget, QTableWidgetItem)
+    QTableWidget, QTableWidgetItem, QDialog, QDialogButtonBox)
 from .gui import Events, icon, Window
 from .runtime import Runtime, autostart
 from .commands import reasoning_levels, resolve_effort
 from .prompts import DEFAULT_PROMPT
 from .help_view import hosting_help
+from .network import internet_proxy
 
 
 class CloudWindow(QMainWindow):
@@ -58,14 +59,18 @@ class CloudWindow(QMainWindow):
         self.notice = QLabel(''); self.notice.setWordWrap(True); home.addWidget(self.notice); home.addStretch()
         self.latency = QLabel('Замеры появятся после нового ответа.'); self.latency.setWordWrap(True); home.addWidget(self.latency)
         self.button(home, 'Показать задержку последних ответов', lambda: self.dispatch(self.request('/admin/latency'), 'latency'))
+        self.button(home, 'Моё подключение API / бесплатная модель', self.open_connection)
+        self.button(home, 'Пароль доступа к моему ChatGPT', self.access_password)
+        self.button(home,'Пароль доступа к локальной модели',lambda:self.access_password(local=True))
 
         dialogs = self.page('Диалоги')
         self.label(dialogs, 'Актуальные диалоги из общей базы. /номер или /название открывает диалог в соответствующем чате Telegram; /m меняет его модель.')
         self.label(dialogs, 'В Telegram: /l @username — только диалоги, созданные участником; /l @username ID — просмотр истории; /l @username ID 2 — следующая страница. Просмотр не меняет текущий диалог. Часть старых создателей может быть неизвестна.')
         self.button(dialogs, 'Обновить диалоги', self.load_dialogs)
-        self.table = QTableWidget(0, 4); self.table.setHorizontalHeaderLabels(['ID', 'Название', 'Модель', 'Усилие'])
+        self.table = QTableWidget(0, 5); self.table.setHorizontalHeaderLabels(['№', 'Имя на сервере', 'Название', 'Модель', 'Усилие'])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); self.table.horizontalHeader().setStretchLastSection(True)
         dialogs.addWidget(self.table)
+        self.button(dialogs,'Показать историю выбранного чата',self.view_history)
 
         settings = self.page('Настройки')
         settings.addWidget(QLabel('Общая инструкция для каждого диалога'))
@@ -85,8 +90,20 @@ class CloudWindow(QMainWindow):
         self.budget.setToolTip('Общий для всех диалогов лимит каждого участника. Счётчик сохраняется при переключении серверов.')
         self.label(settings, 'Владелец освобождён от лимита. Новые участники получают лимит автоматически. Сброс — в 00:00 МСК. Команды не считаются; принятый к генерации запрос учитывается даже при ошибке или отмене.')
         self.button(settings, 'Сохранить дневные лимиты', self.save_quota)
+        self.reset_button=self.button(settings,'Удалить все диалоги и начать нумерацию с 1',self.reset_dialogs)
+        self.label(settings,'Сброс общей истории всех пользователей этого бота. Настройки, подключения, дневник и счётчики лимитов сохраняются. Сообщения в самом Telegram не удаляются.')
+        self.label(settings,'Бесплатные варианты: Cloudflare Workers AI — уже доступен без отдельного ключа; Groq и OpenRouter — с собственным API-ключом. В Telegram откройте /account. У каждого сервиса свои квоты; бесплатность поиска и фото зависит от модели.')
+        from .help_view import free_api_help
+        self.button(settings,'Бесплатные API: где получить ключ и как подключить',lambda:free_api_help(self))
         self.startup = QCheckBox('Запускать приложение при входе в Windows'); self.startup.setChecked(self.store.get('startup', False)); settings.addWidget(self.startup)
         self.startup.toggled.connect(self.set_startup); settings.addStretch()
+        self.local_ai_startup=QCheckBox('Запускать локальный сервер модели вместе с приложением')
+        self.local_ai_startup.setChecked(self.store.get('local_ai_enabled',False))
+        self.local_ai_startup.toggled.connect(lambda enabled:self.store.set('local_ai_enabled',enabled))
+        settings.addWidget(self.local_ai_startup)
+        self.label(settings,'Модель загружается только на время запроса и затем освобождает видеопамять. Перезапустите приложение после изменения этого переключателя. Крестик закрывает приложение и его локальный сервер.')
+        from .help_view import document_help
+        self.button(settings,'Локальная Qwen: запуск, чаты, память и поиск',lambda:document_help(self,'LOCAL_AI.md','Локальная Qwen — инструкция'))
         self.label(settings, 'ВОЗМОЖНОСТИ ОБОИХ СЕРВЕРОВ\n• Интернет: поиск и чтение доступных публичных страниц, если переключатель включён.\n• Входящие: фото, PDF и TXT до 512 КБ на файл.\n• Ответы: текст, моноширинные таблицы, простые PNG-схемы по прямой просьбе.\n• Художественная генерация изображений, голосовые, DOCX и отправка произвольных файлов пока не подключены.')
         self.label(settings, 'ПОИСК УЧЕБНЫХ ЗАДАНИЙ\nПо номеру бот сначала ищет на выбранных учебных сайтах. По умолчанию — ЕГЭ по информатике. Маленький номер может обозначать тип задания: тогда понадобится уточнить вариант или прислать условие. Недоступный сайт не означает отсутствие задания.')
         self.label(settings, 'Приоритетные источники: Решу ЕГЭ · ФИПИ · Поляков · КЕГЭ · Учи.ру · ЯКласс · Фоксфорд · ИнтернетУрок · РЭШ · Незнайка. Правило добавляется к каждому запросу обоих серверов; требуется включённый интернет.')
@@ -156,6 +173,7 @@ class CloudWindow(QMainWindow):
     @staticmethod
     def button(layout, title, callback):
         button = QPushButton(title); button.clicked.connect(callback); layout.addWidget(button)
+        return button
 
     @staticmethod
     def card(layout, title, value):
@@ -168,7 +186,7 @@ class CloudWindow(QMainWindow):
         return QIcon(pix)
 
     def poll_status(self):
-        if self.status_pending or self.quitting: return
+        if self.status_pending or self.quitting or not self.isVisible(): return
         self.status_pending = True; self.dispatch(self.request('/admin/status'), 'status')
 
     def unknown_status(self):
@@ -193,14 +211,46 @@ class CloudWindow(QMainWindow):
         self.heartbeat_card.setText('ПОСЛЕДНИЙ СИГНАЛ\n'+(f'{age/1000:.0f} с назад · порог 15 с' if age is not None else 'Компьютер ещё не подключался'))
         self.cloud_card.setText('ОБЛАЧНЫЙ СЕРВЕР\n'+('Обрабатывает запросы' if cloud else 'Готов к переключению' if ready else 'Не настроен'))
         self.statusBar().showMessage(f"Настройки общие · {value['model']} · {value['effort']} · интернет: {'включён' if value['web'] else 'выключен'} · задач в обработке: {value['running']}")
+        if value.get('local_ai_cooling'):self.statusBar().showMessage('ОХЛАЖДЕНИЕ GPU · локальная модель приостановлена · остальные подключения доступны')
 
     async def request(self, path, payload=None):
         connection = self.runtime.vault.get('cloud:connection')
-        async with httpx.AsyncClient(timeout=4 if path == '/admin/status' else 20) as client:
+        async with httpx.AsyncClient(timeout=4 if path == '/admin/status' else 20,proxy=internet_proxy(),trust_env=False) as client:
             args = {'headers': {'Authorization': 'Bearer ' + self.runtime.vault.get('cloud:admin_secret')}}
             url = connection['url'].rstrip('/') + path
             response = await (client.get(url, **args) if payload is None else client.post(url, json=payload, **args))
+            if path=='/admin/dialogs/reset' and response.status_code==409:
+                raise ValueError('Есть незавершённые запросы. Дождитесь их окончания и повторите сброс.')
             response.raise_for_status(); return response.json()
+
+    def reset_dialogs(self):
+        answer=QMessageBox.question(self,'Сброс диалогов','Удалить всю общую историю диалогов всех пользователей этого бота и начать номера с 1?\n\nЭто действие нельзя отменить. Сообщения в Telegram, подключения, дневник и лимиты сохранятся.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return
+        self.reset_button.setEnabled(False)
+        self.dispatch(self.request('/admin/dialogs/reset',{'confirm':'RESET_ALL_DIALOGS'}),'reset_dialogs')
+
+    def open_connection(self):
+        self.dispatch(self.request('/admin/connection', {'action':'open'}), 'connection_link')
+
+    def access_password(self,local=False):
+        from PySide6.QtWidgets import QInputDialog
+        vault_key='cloud:local_access_code' if local else 'cloud:shared_access_code'
+        saved=self.runtime.vault.get(vault_key,'')
+        if saved:
+            box=QMessageBox(self); box.setWindowTitle('Пароль доступа к боту')
+            box.setText('Текущий отдельный пароль:\n'+saved+'\n\nОн даёт доступ '+('к локальной модели' if local else 'к запросам ChatGPT')+', но не к администрированию. Для смены и отзыва прежних разрешений нажмите «Да».')
+            box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse|Qt.TextInteractionFlag.TextSelectableByKeyboard)
+            box.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Close)
+            if box.exec()!=QMessageBox.StandardButton.Yes:return
+        password,ok=QInputDialog.getText(self,'Новый пароль','От 12 символов; 1234 допускается для тестов. Это пароль бота:',QLineEdit.EchoMode.Password)
+        if not ok:return
+        if password!='1234' and not 12<=len(password)<=256:
+            QMessageBox.warning(self,'Пароль','Нужно от 12 до 256 символов.');return
+        async def save():
+            result=await self.request('/admin/connection',{'action':'local_password' if local else 'password','password':password})
+            self.runtime.vault.set(vault_key,password)
+            return result
+        self.dispatch(save(),'access_password')
 
     def dispatch(self, coroutine, name):
         self.runtime.submit(coroutine).add_done_callback(lambda future: self.events.finished.emit(future, name))
@@ -220,6 +270,13 @@ class CloudWindow(QMainWindow):
     def load_dialogs(self):
         self.dispatch(self.request('/admin/dialogs'), 'dialogs')
 
+    def view_history(self):
+        row=self.table.currentRow()
+        if row<0 or not self.table.item(row,0):
+            QMessageBox.information(self,'История','Выберите чат в таблице.');return
+        identity=self.table.item(row,0).data(Qt.ItemDataRole.UserRole)
+        if identity:self.dispatch(self.request('/admin/dialogs/history?id='+str(identity)),'history')
+
     def refresh_efforts(self, *_):
         selected = self.effort.currentData() or self.selected_effort
         model = next((m for m in self.models if m['slug'] == self.model.currentData()), {})
@@ -234,6 +291,14 @@ class CloudWindow(QMainWindow):
             value = future.result()
             if name == 'status':
                 self.status_pending = False; self.render_status(value)
+            elif name == 'connection_link':
+                import webbrowser
+                webbrowser.open(value['url'])
+            elif name == 'reset_dialogs':
+                self.reset_button.setEnabled(True);self.load_dialogs()
+                QMessageBox.information(self,'История сброшена','Все диалоги удалены. Следующий новый диалог получит номер 1.')
+            elif name == 'access_password':
+                QMessageBox.information(self,'Пароль сохранён','Новый пароль сохранён. Прежние разрешения этого подключения отозваны; участникам нужно ввести новый пароль в форме.')
             elif name == 'latency':
                 samples = value['samples']
                 if not samples: self.latency.setText('Пока нет замеров завершённых ответов.'); return
@@ -260,15 +325,25 @@ class CloudWindow(QMainWindow):
                 self.model.setCurrentIndex(max(0, self.model.findData(self.selected_model))); self.model.blockSignals(False)
                 self.cloud_model.setCurrentIndex(self.model.currentIndex())
                 self.refresh_efforts(); self.notice.setText('Каталог моделей обновлён. Изменения применяются после сохранения.')
+            elif name == 'history':
+                box=QDialog(self);box.setWindowTitle(value['name']+' · последние 40 сообщений');box.resize(850,650)
+                layout=QVBoxLayout(box);text=QTextEdit();text.setReadOnly(True);text.setPlainText(value['text']);layout.addWidget(text)
+                buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close);buttons.rejected.connect(box.reject);layout.addWidget(buttons);box.exec()
             elif name == 'dialogs':
                 rows = value['dialogs']; self.table.setRowCount(len(rows))
                 for i, row in enumerate(rows):
-                    for j, key in enumerate(['id','title','model','effort']): self.table.setItem(i,j,QTableWidgetItem(str(row.get(key) or '—')))
+                    for j,key in enumerate(['number','server_name','title','model','effort']):self.table.setItem(i,j,QTableWidgetItem(str(row.get(key) or '—')))
+                    self.table.item(i,0).setData(Qt.ItemDataRole.UserRole,row['id'])
+                    self.table.item(i,1).setToolTip('Telegram ID: '+str(row.get('user_id') or 'владелец'))
                 self.table.resizeColumnsToContents()
             elif name != 'agent':
                 self.notice.setText('Настройки сохранены для компьютера и облачного резерва.'); self.load_dialogs()
                 QMessageBox.information(self, 'Сохранено', 'Настройки сохранены для компьютера и резерва.')
-        except Exception:
+        except Exception as exc:
+            if name=='reset_dialogs':
+                self.reset_button.setEnabled(True)
+                QMessageBox.warning(self,'Сброс не выполнен',str(exc) if isinstance(exc,ValueError) else 'Не удалось подтвердить сброс. Проверьте связь и обновите список диалогов.')
+                return
             if name == 'status':
                 self.status_pending = False; self.unknown_status()
                 self.statusBar().showMessage('Нет подтверждения состояния серверов. Проверка повторяется каждые 5 секунд.')
@@ -318,7 +393,7 @@ class CloudWindow(QMainWindow):
         self.servers.setCurrentIndex(0); self.tabs.setCurrentIndex(2)
 
     def closeEvent(self, event):
-        if not self.quitting: self.hide(); event.ignore()
+        if not self.quitting and self.store.get('close_tray',False): self.hide(); event.ignore()
         else: self.runtime.close(); event.accept(); QApplication.quit()
 
     def quit(self):

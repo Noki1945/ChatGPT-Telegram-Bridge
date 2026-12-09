@@ -58,6 +58,16 @@ class Store:
             self.db.execute('INSERT OR REPLACE INTO active VALUES(?,?,?)', (chat, account, did))
             return did
 
+    def reset_dialogs(self):
+        with self.lock,self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            if self.db.execute("SELECT 1 FROM inbox WHERE status IN ('pending','running') LIMIT 1").fetchone():
+                raise ValueError('Дождитесь завершения запросов перед сбросом истории.')
+            for table in ('links','active','messages','dialogs'):
+                self.db.execute('DELETE FROM '+table)
+            self.db.execute("UPDATE inbox SET payload='{}'")
+            self.db.execute("DELETE FROM sqlite_sequence WHERE name='dialogs'")
+
     def find_title(self, title, chat, account):
         from .commands import normalize_title
         target = normalize_title(title)

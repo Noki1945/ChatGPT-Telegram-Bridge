@@ -27,3 +27,17 @@ CREATE TABLE IF NOT EXISTS grade_lease(id INTEGER PRIMARY KEY CHECK(id=1),token 
 INSERT OR IGNORE INTO grade_lease(id) VALUES(1);
 CREATE TABLE IF NOT EXISTS grade_history(revision INTEGER PRIMARY KEY,snapshot TEXT NOT NULL,changes TEXT NOT NULL,report TEXT NOT NULL,averages TEXT NOT NULL,created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS grade_outbox(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,part INTEGER NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',message_id INTEGER,attempts INTEGER NOT NULL DEFAULT 0,next_attempt REAL NOT NULL DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS user_connections(user_id INTEGER PRIMARY KEY,id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,catalog TEXT NOT NULL DEFAULT '[]',secret TEXT NOT NULL DEFAULT '',grant_epoch TEXT,created INTEGER NOT NULL,options TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS connection_sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL,channel TEXT NOT NULL,expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS connection_sessions_expiry ON connection_sessions(expires);
+CREATE TABLE IF NOT EXISTS connection_attempts(user_id INTEGER PRIMARY KEY,count INTEGER NOT NULL,reset INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dialog_numbers(dialog INTEGER PRIMARY KEY,chat INTEGER NOT NULL,account TEXT NOT NULL,number INTEGER NOT NULL,UNIQUE(chat,account,number));
+
+CREATE TABLE IF NOT EXISTS diary_connections(user_id INTEGER PRIMARY KEY,secret TEXT NOT NULL,session TEXT,settings TEXT NOT NULL DEFAULT '{}',created INTEGER NOT NULL,updated INTEGER NOT NULL,generation TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS diary_state(user_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,snapshot TEXT,checked INTEGER,last_attempt INTEGER NOT NULL DEFAULT 0,error TEXT,blocked INTEGER NOT NULL DEFAULT 0,notifications INTEGER NOT NULL DEFAULT 1,lease TEXT,lease_until INTEGER NOT NULL DEFAULT 0,queued INTEGER NOT NULL DEFAULT 0,retry_after INTEGER NOT NULL DEFAULT 0,request_token TEXT,FOREIGN KEY(user_id) REFERENCES diary_connections(user_id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS diary_history(user_id INTEGER NOT NULL,revision INTEGER NOT NULL,snapshot TEXT NOT NULL,changes TEXT NOT NULL,report TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,revision));
+CREATE TABLE IF NOT EXISTS diary_outbox(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,revision INTEGER NOT NULL,text TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,message_id INTEGER,attempts INTEGER NOT NULL DEFAULT 0,ai_attempted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS diary_outbox_user_state ON diary_outbox(user_id,state,created);
+CREATE TABLE IF NOT EXISTS diary_attempts(scope TEXT PRIMARY KEY,count INTEGER NOT NULL,reset INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS inbox_sender_pending ON inbox(json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.from.id')) WHERE status IN ('pending','running');

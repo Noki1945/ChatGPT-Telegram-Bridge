@@ -8,6 +8,49 @@ from bridge.cloud_agent import CloudAgent
 
 
 @pytest.mark.asyncio
+async def test_large_photo_download_uses_claimed_job_proxy_only():
+    import base64
+    calls=[]
+    def handler(request):
+        calls.append(json.loads(request.content))
+        assert request.url.path=='/desktop/media'
+        return httpx.Response(200,content=b'image-bytes')
+    spec={'model':'qwen3.5:9b','messages':[{'role':'user','content':[{'type':'text','text':'read'},{'type':'image_ref','file_id':'photo-file','mime':'image/jpeg'}]}]}
+    async with httpx.AsyncClient(base_url='https://test.workers.dev',transport=httpx.MockTransport(handler)) as client:
+        result=await CloudAgent.local_media(client,spec,42)
+        assert calls==[{'id':42,'file_id':'photo-file'}]
+        assert result['messages'][-1]['content'][-1]['image_url']['url']=='data:image/jpeg;base64,'+base64.b64encode(b'image-bytes').decode()
+        assert spec['messages'][-1]['content'][-1]['type']=='image_ref'
+        with pytest.raises(ValueError):await CloudAgent.local_media(client,{**spec,'model':'qwen3.5:9b-fast'},42)
+
+
+@pytest.mark.asyncio
+async def test_removed_web_jobs_do_not_start_a_browser_or_model():
+    results=[]
+    def handler(request):
+        if request.url.path=='/desktop/claim':return httpx.Response(200,json={'kind':'deepseek_web','user_id':8})
+        assert request.url.path=='/desktop/result'
+        results.append(json.loads(request.content)['result']);return httpx.Response(200)
+    agent=CloudAgent(SimpleNamespace(get=lambda key:True),lambda **kwargs:None)
+    async with httpx.AsyncClient(base_url='https://test.workers.dev',transport=httpx.MockTransport(handler)) as client:
+        await agent.execute(client,51)
+    assert results==[{'error':True,'code':'provider_removed'}]
+
+
+@pytest.mark.asyncio
+async def test_api_key_executor_has_fixed_destination_and_no_web_claim():
+    def handler(request):
+        assert str(request.url)=='https://api.groq.com/openai/v1/chat/completions'
+        assert request.headers['Authorization']=='Bearer private-test-key'
+        return httpx.Response(200,json={'choices':[{'message':{'content':'API answer'}}],'usage':{'total_tokens':3}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result=await CloudAgent.generate({'kind':'api','provider':'groq','api_key':'private-test-key','body':{'model':'test','messages':[]}},client)
+        assert result['text']=='API answer' and result['web_used'] is False
+        with pytest.raises(ValueError,match='Unsupported API provider'):
+            await CloudAgent.generate({'kind':'api','provider':'https://127.0.0.1','api_key':'private-test-key','body':{}},client)
+
+
+@pytest.mark.asyncio
 async def test_desktop_stream_without_repeated_final_text(monkeypatch):
     events = [{'type': 'response.output_text.delta', 'delta': 'works'},
               {'type': 'response.completed', 'response': {'output': [], 'usage': {'total_tokens': 8}}}]

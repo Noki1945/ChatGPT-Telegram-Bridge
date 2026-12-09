@@ -3,6 +3,10 @@ import unicodedata
 
 RESERVED = {'h', 'start', 'l', 's', 'm', 't', 'w', 'n', 'g', 'ga', 'gc', 'gu', 'gh', 'gn', 'gs'}
 RESERVED.update({'gm', *(f'g{i}' for i in range(1,8))})
+from .bot_menu import PAGE_COMMANDS
+RESERVED.update(PAGE_COMMANDS)
+RESERVED.add('q')
+RESERVED.update(('r','rc'))
 
 
 def normalize_title(title):

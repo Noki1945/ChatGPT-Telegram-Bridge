@@ -61,16 +61,14 @@ export function gradeReport(snapshot,delta=[],all=false,weight='10',previous=nul
  if(!selected)lines.push('Нет.');if(all&&snapshot.warnings?.length)lines.push(snapshot.warnings.join('; '));return lines.join('\n');
 }
 export async function gradeState(env,limit=3){
- const state=await q(env,'SELECT * FROM grade_state WHERE id=1').first(),c=await settings(env);
- const history=(await q(env,'SELECT * FROM grade_history ORDER BY revision DESC LIMIT ?',limit).all()).results.map(h=>({...h,snapshot:JSON.parse(h.snapshot),changes:JSON.parse(h.changes),averages:JSON.parse(h.averages)}));
- const model=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_selected_model'").first())?.value||'null');
- const diagnostic=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_diagnostic'").first())?.value||'null');
- const desktopLast=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_desktop_last'").first())?.value||'0');
- const lease=await q(env,'SELECT token,expires FROM grade_lease WHERE id=1').first();
- const attempt=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_last_attempt'").first())?.value||'null');
+ const queries=[q(env,'SELECT * FROM grade_state WHERE id=1'),q(env,"SELECT key,value FROM settings WHERE key IN ('grade','grade_selected_model','grade_diagnostic','grade_desktop_last','grade_last_attempt','grade_reports_after')"),q(env,'SELECT token,expires FROM grade_lease WHERE id=1'),q(env,"SELECT COUNT(*) AS n FROM grade_outbox WHERE status IN ('pending','uncertain','sending')")];
+ if(limit>0)queries.push(q(env,'SELECT * FROM grade_history ORDER BY revision DESC LIMIT ?',limit));
+ const results=await env.DB.batch(queries),state=results[0].results[0],values=Object.fromEntries(results[1].results.map(r=>[r.key,JSON.parse(r.value)])),c=values.grade||{},lease=results[2].results[0];
+ const history=(results[4]?.results||[]).map(h=>({...h,snapshot:JSON.parse(h.snapshot),changes:JSON.parse(h.changes),averages:JSON.parse(h.averages)}));
+ const model=values.grade_selected_model||null,diagnostic=values.grade_diagnostic||null,desktopLast=values.grade_desktop_last||0,attempt=values.grade_last_attempt||null;
  const active=c.mode==='cloud'?'cloud':c.mode==='desktop'?(Date.now()-desktopLast<90000?'desktop':'offline'):(Date.now()-desktopLast<90000?'desktop':'cloud');
- const cooldown=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='grade_reports_after'").first())?.value||'0');
- return {...state,next_check:automaticDue(now(),attempt)?Math.floor(now()/3600)*3600:nextSlot(now()),quota_alerts_configured:!!(env.CLOUDFLARE_ANALYTICS_TOKEN&&env.CLOUDFLARE_ACCOUNT_ID),snapshot:state.snapshot?JSON.parse(state.snapshot):null,...c,reports_after:Math.max(c.reports_after||0,cooldown),config_revision:c.config_revision||0,last_attempt:attempt,active_executor:active,checking:!!(lease.token&&lease.expires>now()),history,model,diagnostic,pending:(await q(env,"SELECT COUNT(*) AS n FROM grade_outbox WHERE status IN ('pending','uncertain','sending')").first()).n};
+ const cooldown=values.grade_reports_after||0;
+ return {...state,next_check:automaticDue(now(),attempt)?Math.floor(now()/3600)*3600:nextSlot(now()),quota_alerts_configured:!!(env.CLOUDFLARE_ANALYTICS_TOKEN&&env.CLOUDFLARE_ACCOUNT_ID),snapshot:state.snapshot?JSON.parse(state.snapshot):null,...c,reports_after:Math.max(c.reports_after||0,cooldown),config_revision:c.config_revision||0,last_attempt:attempt,active_executor:active,checking:!!(lease.token&&lease.expires>now()),history,model,diagnostic,pending:results[3].results[0].n};
 }
 async function claim(env,force=false){
  const state=await gradeState(env,0);if(!state.enabled||(!force&&(state.next_check>now()||!automaticDue(now(),state.last_attempt)))||state.reports_after>now())return null;
@@ -186,27 +184,21 @@ export async function gradeCheck(env,force=false){
   client=new GradeSchool(env,c);await client.authorize(saved);const snapshot=await client.snapshot();await gradeCommit(env,lease.token,snapshot,{...client.session,cookies:client.cookies});
  }catch(e){await put(env,'grade_diagnostic',{stage:client?.stage||'init',code:e.code||'unavailable'});if(e.code==='manual_login')await put(env,'grade_blocked',true);if(e.code==='report_limit')await put(env,'grade_reports_after',now()+1800);await fail(env,lease.token,e.code||'unavailable');}
 }
-export async function gradeDeliver(env,telegram,models,token){
+export async function gradeDeliver(env,telegram,models,token,localSummary=null){
  const c=await settings(env),host=Object.fromEntries((await q(env,'SELECT key,value FROM settings WHERE key IN (?,?)','user_id','ready').all()).results.map(r=>[r.key,JSON.parse(r.value)]));if(!c.enabled||!host.ready||!Number.isSafeInteger(host.user_id)||host.user_id<=0||(c.owner&&c.owner!==host.user_id))return;
  await q(env,"UPDATE grade_outbox SET status='uncertain' WHERE status='sending' AND next_attempt<?",now()).run();
  const pending=(await q(env,"SELECT * FROM grade_outbox WHERE status='pending' AND next_attempt<=? ORDER BY revision,part",now()).all()).results;
  const attempted=new Set();
  for(const item of pending){
-  // Mark an independent model attempt BEFORE calling OpenAI. Never repeat after crash.
-  if(c.ai_brief&&item.revision>0&&!attempted.has(item.revision)){
-   attempted.add(item.revision);const key='grade_model:'+item.revision;
+  // The numeric report remains authoritative. Never use an owner's paid
+  // account to format another person's grades; local formatting is optional.
+  if(c.ai_brief&&localSummary&&item.revision>0&&!attempted.has(item.revision)){
+   attempted.add(item.revision);const key='grade_local_model:'+item.revision;
    const first=await q(env,'INSERT OR IGNORE INTO settings VALUES(?,?)',key,'true').run();
-   if(first.meta.changes){try{
-    const selected=gradeModel(await models(env));
-    if(selected){const h=await q(env,'SELECT snapshot,changes,report FROM grade_history WHERE revision=?',item.revision).first(),s=JSON.parse(h.snapshot);
-     const payload={changes:JSON.parse(h.changes).map(d=>({kind:d.kind,subject:d.subject,before:d.before?.value,after:d.after?.value})),subjects:s.subjects.map(x=>({name:x.name,...gradeStats(x,c.five_weight||'10')})),report:h.report};
-     const body={model:selected.slug,reasoning:{effort:selected.effort},store:false,stream:true,instructions:'Ты формируешь максимально краткую сводку школьной успеваемости. Не более 500 выходных токенов. Используй только предоставленные расчёты. Без приветствий, советов и пояснений. Верни report без изменения фактов и чисел; изменённые оценки с коэффициентом нижним индексом, затем предметы ниже 4,5: только средний и количество пятёрок веса 10.',input:[{role:'user',content:JSON.stringify(payload)}]};
-     // Formatting is advisory; the durable Python-compatible template remains authoritative.
-     const {response,answer,text:candidate}=await modelResponse(env,token,body);
-     if(response.ok&&candidate.replace(/\s+/g,' ').trim()===h.report.replace(/\s+/g,' ').trim()&&split(h.report,3800).length===1){item.text=candidate;await q(env,'UPDATE grade_outbox SET text=? WHERE id=? AND status=?',candidate,item.id,'pending').run();}
-     await put(env,'grade_selected_model',{...selected,state:response.ok&&candidate?'verified':'failed',http:response.status,code:answer.error?.code,param:answer.error?.param,output_limit:'instruction_only'});
-    }
-   }catch{/* quota, unsupported model or auth: use the already stored template */}}
+   if(first.meta.changes)try{
+    const candidate=await localSummary(item.text);
+    if(typeof candidate==='string'&&candidate.replace(/\s+/g,' ').trim()===item.text.replace(/\s+/g,' ').trim())item.text=candidate;
+   }catch{/* Deterministic report survives model failure. */}
   }
   const claimed=await q(env,"UPDATE grade_outbox SET status='sending',attempts=attempts+1,next_attempt=? WHERE id=? AND status='pending'",now()+120,item.id).run();if(!claimed.meta.changes)continue;
   try{const sent=await telegram(env,'sendMessage',{chat_id:host.user_id,text:item.text});await q(env,"UPDATE grade_outbox SET status='sent',message_id=? WHERE id=?",sent.message_id,item.id).run();}

@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS dialog_numbers(dialog INTEGER PRIMARY KEY,chat INTEGER NOT NULL,account TEXT NOT NULL,number INTEGER NOT NULL,UNIQUE(chat,account,number));

@@ -51,17 +51,17 @@ test('shared D1 lease, fencing, durable history, owner-only commands and no chan
   const next=await(await api('claim',{force:true})).json();state=await(await api('commit',{token:next.token,snapshot:snapshot()})).json();assert.equal(state.revision,1);
   const stale=await(await api('claim',{force:true})).json();await db.prepare('UPDATE grade_lease SET expires=0').run();const fresh=await(await api('claim',{force:true})).json();assert(fresh.token&&fresh.token!==stale.token);assert.equal((await api('commit',{token:stale.token,snapshot:snapshot()})).status,400);
   await api('fail',{token:fresh.token,error:'incomplete_report'});state=await(await api('state')).json();assert.equal(state.revision,1);assert.equal(state.error,'incomplete_report');assert.equal(state.snapshot.subjects[0].marks.length,2);
-  const post=async(id,user,chat,text)=>mf.dispatchFetch('https://test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'webhook'},body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user},text}})});
+  const post=async(id,user,chat,text)=>mf.dispatchFetch('https://test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'webhook','Content-Type':'application/json'},body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user},text}})});
   await post(900,8,-10,'/ga');await post(901,7,7,'/ga');await post(902,7,7,'/gm');await post(903,7,7,'/g2');
   for(let i=0;i<100&&!sent.some(x=>x.text?.startsWith('Все оценки:'));i++)await new Promise(r=>setTimeout(r,20));
-  assert(sent.some(x=>x.chat_id===-10&&x.text.includes('только владельцу')));
+  assert(sent.some(x=>x.chat_id===-10&&x.text.includes('личном чате')));
   assert(sent.some(x=>x.chat_id===7&&x.text.startsWith('Все оценки:')));
   for(let i=0;i<100&&!sent.some(x=>x.text?.startsWith('Ниже 4,5:'));i++)await new Promise(r=>setTimeout(r,20));
   assert(sent.some(x=>x.chat_id===7&&x.text.includes('/g7')));
   assert(sent.some(x=>x.chat_id===7&&x.text.startsWith('Ниже 4,5:')&&!x.text.includes('4₁ 4₁')));
   assert(!sent.some(x=>x.chat_id===-10&&x.text.includes('Математика')));
   assert((await db.prepare('SELECT COUNT(*) AS n FROM grade_history').first()).n===1);
-  assert.equal(modelCalls.length,1);const body=modelCalls[0];assert.equal(body.model,'gpt-6-luna');assert.equal(body.reasoning.effort,'low');assert.equal(body.max_output_tokens,undefined);assert.equal(body.stream,true);assert.equal(body.tools,undefined);assert(!JSON.stringify(body).includes('assignment_id'));
+  assert.equal(modelCalls.length,0); // Grade delivery never spends the owner's ChatGPT subscription.
   await db.prepare("INSERT INTO grade_outbox(id,revision,part,text) VALUES('uncertain',999,0,'test')").run();
   let attempts=0;const fail=async()=>{attempts++;throw new Error('network timeout');};
   await gradeDeliver({DB:db},fail,async()=>[],async()=>'test');await gradeDeliver({DB:db},fail,async()=>[],async()=>'test');

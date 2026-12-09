@@ -25,3 +25,32 @@ max_retries = 2
 
 [observability]
 enabled = false
+
+[ai]
+binding = "AI"
+
+[[ratelimits]]
+name = "PUBLIC_LIMITER"
+namespace_id = "19452701"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "FORM_LIMITER"
+namespace_id = "19452702"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "BOT_LIMITER"
+namespace_id = "19452703"
+simple = { limit = 120, period = 60 }
+
+[[queues.producers]]
+binding = "DIARY_JOBS"
+queue = "telegram-diary-jobs"
+
+[[queues.consumers]]
+queue = "telegram-diary-jobs"
+max_batch_size = 1
+max_batch_timeout = 0
+max_concurrency = 1
+max_retries = 2

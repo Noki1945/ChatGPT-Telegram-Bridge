@@ -1,5 +1,6 @@
 const q=(env,sql,...args)=>env.DB.prepare(sql).bind(...args);
 import {split} from './core.mjs';
+import {visibleNumber,physicalNumber} from './local_dialogs.mjs';
 export async function recordUser(env,m,event){
   if(!m?.from?.id||!m.chat?.id)return;
   const name=(m.from.username||'').toLowerCase()||null;
@@ -11,7 +12,7 @@ export async function attribute(env,message,dialog,chat,user,request){
   await q(env,'INSERT OR IGNORE INTO message_authors VALUES(?,?,?,?)',message,chat,user,request).run();
 }
 export async function creator(env,dialog,chat,user){await q(env,'INSERT OR IGNORE INTO dialog_creators VALUES(?,?,?)',chat,dialog,user).run();}
-export async function historyCommand(env,chat,account,arg){
+export async function historyCommand(env,chat,account,arg,local=false){
   const match=arg.trim().match(/^(@[A-Za-z0-9_]{1,32}|[1-9]\d*)(?:\s+([1-9]\d*))?(?:\s+([1-9]\d*))?(?:\s+([1-9]\d*))?$/);
   if(!match)return 'Список: /l\nСозданные участником диалоги: /l @username\nПросмотр диалога: /l @username ID\nСледующая страница: /l @username ID 2\nВместо @username можно указать числовой User ID.';
   const selector=match[1],user=selector.startsWith('@')?
@@ -20,10 +21,13 @@ export async function historyCommand(env,chat,account,arg){
   if(!user)return 'Не видел этого username в текущем чате. Участнику нужно написать боту в этой группе; также можно использовать числовой User ID. Отображаемое имя не обязательно совпадает с username.';
   if(!match[2]){
     const rows=await q(env,`SELECT d.id,d.title FROM dialogs d JOIN dialog_creators p ON p.dialog=d.id AND p.chat=d.chat WHERE d.chat=? AND d.account=? AND p.user_id=? ORDER BY d.id DESC LIMIT 40`,chat,account,user.user_id).all();
-    return rows.results.map(d=>`#${d.id} ${d.title}\n/l ${selector} ${d.id}`).join('\n\n')||'Не найдены диалоги этого участника в текущем чате. Создатель части старых диалогов неизвестен.';
+    const numbered=await Promise.all(rows.results.map(async d=>{const n=await visibleNumber(env,d.id,chat,account,local);return `#${n} ${d.title}\n/l ${selector} ${n}`;}));
+    return numbered.join('\n\n')||'Не найдены диалоги этого участника в текущем чате. Создатель части старых диалогов неизвестен.';
   }
   const page=Number(match[3]||1);if(!Number.isSafeInteger(page)||page>10000)return 'Слишком большой номер страницы.';
-  const rows=await q(env,`SELECT m.role,m.created,a.user_id,u.username,CASE WHEN json_type(m.content)='text' THEN json_extract(m.content,'$') ELSE (SELECT group_concat(CASE json_extract(j.value,'$.type') WHEN 'input_text' THEN json_extract(j.value,'$.text') WHEN 'input_image' THEN '[Изображение]' ELSE '[Файл]' END,char(10)) FROM json_each(m.content) j) END AS plain FROM messages m JOIN dialogs d ON d.id=m.dialog JOIN dialog_creators p ON p.dialog=d.id AND p.chat=d.chat LEFT JOIN message_authors a ON a.message=m.id LEFT JOIN users u ON u.chat=a.chat AND u.user_id=a.user_id WHERE d.chat=? AND d.account=? AND d.id=? AND p.user_id=? ORDER BY m.id LIMIT 7 OFFSET ?`,chat,account,Number(match[2]),user.user_id,(page-1)*6).all();
+  const physical=local?await physicalNumber(env,Number(match[2]),chat,account):Number(match[2]);
+  if(physical===null)return 'Диалог не найден.';
+  const rows=await q(env,`SELECT m.role,m.created,a.user_id,u.username,CASE WHEN json_type(m.content)='text' THEN json_extract(m.content,'$') ELSE (SELECT group_concat(CASE json_extract(j.value,'$.type') WHEN 'input_text' THEN json_extract(j.value,'$.text') WHEN 'input_image' THEN '[Изображение]' ELSE '[Файл]' END,char(10)) FROM json_each(m.content) j) END AS plain FROM messages m JOIN dialogs d ON d.id=m.dialog JOIN dialog_creators p ON p.dialog=d.id AND p.chat=d.chat LEFT JOIN message_authors a ON a.message=m.id LEFT JOIN users u ON u.chat=a.chat AND u.user_id=a.user_id WHERE d.chat=? AND d.account=? AND d.id=? AND p.user_id=? ORDER BY m.id LIMIT 7 OFFSET ?`,chat,account,physical,user.user_id,(page-1)*6).all();
   if(!rows.results.length)return 'История не найдена: диалог пуст, создатель неизвестен или этот диалог не относится к указанному участнику в текущем чате.';
   const more=rows.results.length>6;
   const body=rows.results.slice(0,6).map(r=>`${r.role==='user'?(r.username?'@'+r.username:r.user_id?'User ID '+r.user_id:'Участник (автор неизвестен)'):'Бот'} · ${r.created}\n${(r.plain||'').replace(/```diagram[\s\S]*?```/g,'[PNG-схема]')}`).join('\n\n');

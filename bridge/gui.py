@@ -223,6 +223,7 @@ class Window(QMainWindow):
         from .help_view import hosting_help
         self.button(layout, 'Cloudflare: резерв при выключенном компьютере — инструкция', lambda: hosting_help(self))
         self.button(layout, 'Сохранить настройки', self.save_settings)
+        self.button(layout, 'Удалить все диалоги и начать нумерацию с 1', self.reset_dialogs)
         self.button(layout, 'Разрешить использование подписки повторно', lambda: self.login(consent=True))
         note = QLabel('Голос: при первом использовании скачивается локальная модель.\nДля группы: BotFather → /setprivacy → Disable, затем добавьте бота заново.\nПосле изменения аккаунта или параметров остановите и запустите бота.')
         note.setWordWrap(True)
@@ -385,6 +386,15 @@ class Window(QMainWindow):
                 answer += part
             return answer
         self.dispatch(run(), 'test')
+
+    def reset_dialogs(self):
+        answer=QMessageBox.question(self,'Сброс диалогов','Удалить историю всех локальных диалогов и начать номера с 1? Это действие нельзя отменить. Настройки, подключения и дневник сохранятся.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return
+        try:
+            if self.runtime.bot.running:raise ValueError('Сначала остановите бота и дождитесь завершения запросов.')
+            self.store.reset_dialogs();self.reload_dialogs()
+            QMessageBox.information(self,'История сброшена','Следующий новый диалог получит номер 1.')
+        except ValueError as exc:self.error(str(exc))
 
     def reload_dialogs(self):
         self.dialog_rows = self.store.rows('SELECT * FROM dialogs WHERE account=? ORDER BY id DESC', (self.runtime.auth.active(),))

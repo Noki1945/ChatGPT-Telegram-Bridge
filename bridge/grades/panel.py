@@ -25,14 +25,14 @@ class GradePanel(QWidget):
         self.login = QLineEdit(); self.login.setPlaceholderText('Оставьте пустым, чтобы сохранить текущий вход'); form.addRow('Логин дневника', self.login)
         self.password = QLineEdit(); self.password.setEchoMode(QLineEdit.EchoMode.Password); form.addRow('Пароль дневника', self.password)
         self.enabled = QCheckBox('Включить мониторинг'); self.enabled.setChecked(saved.get('enabled', False)); form.addRow(self.enabled)
-        self.ai = QCheckBox('Краткая сводка GPT (подписка не поддерживает жёсткий предел 500 токенов)'); self.ai.setChecked(saved.get('ai_brief', False)); form.addRow(self.ai)
+        self.ai = QCheckBox('Краткая сводка локальной моделью; иначе готовый отчёт'); self.ai.setChecked(saved.get('ai_brief', False)); form.addRow(self.ai)
         self.interval = QSpinBox(); self.interval.setRange(3600, 3600); self.interval.setValue(3600); form.addRow('09:00–17:00 МСК каждый час; иначе по запросу', self.interval)
         self.weight = QLineEdit(str(saved.get('five_weight', '10'))); form.addRow('Вес будущей пятёрки', self.weight)
         self.mode = QComboBox(); self.mode.addItem('Компьютер основной, облако — резерв', 'auto'); self.mode.addItem('Только компьютер', 'desktop'); self.mode.addItem('Только облако', 'cloud'); form.addRow('Режим мониторинга', self.mode)
         self.mode.setCurrentIndex(max(0, self.mode.findData(saved.get('mode', 'auto'))))
         self.browser = QCheckBox('При недоступности API открыть ручной вход Playwright (необязательно)'); self.browser.setChecked(saved.get('browser_fallback', False)); form.addRow(self.browser)
         self.status = QLabel('Ожидание настройки'); self.status.setWordWrap(True); layout.addWidget(self.status)
-        for title, callback in [('Сохранить настройки', self.save), ('Проверить API без отправки отчёта', self.probe),
+        for title, callback in [('Открыть личный дневник', self.personal), ('Сохранить настройки', self.save), ('Проверить API без отправки отчёта', self.probe),
             ('Загрузить общие настройки заново', self.reload), ('Скачать Chromium для ручного входа (необязательно)', self.install_browser), ('Ручной вход через браузер', self.manual_login), ('Проверить сейчас', self.check), ('Обновить состояние', self.refresh)]:
             button = QPushButton(title); button.clicked.connect(callback); layout.addWidget(button)
         hint = QLabel('/g ниже 4,5 · /ga все оценки · /gc изменения · /gu проверка · /gh история · /gn уведомления · /gs состояние\nОблачные Secrets настраиваются отдельно по docs/GRADE_MONITOR.md. Без них облако не сможет войти в дневник. Playwright — только необязательный ручной вход на ПК; в Cloudflare браузер не запускается.')
@@ -46,6 +46,11 @@ class GradePanel(QWidget):
 
     def mark_dirty(self, *args):
         self.dirty = True
+
+    def personal(self):
+        if not self.vault.get('cloud:connection'):
+            self.status.setText('Для личного мини-приложения подключите облачный резерв. Прежняя настройка владельца доступна ниже.');return
+        self.dispatch(self.runtime.grade_monitor.remote('personal'),'personal')
 
     def apply_settings(self, settings):
         for control in self.controls: control.blockSignals(True)
@@ -148,6 +153,8 @@ class GradePanel(QWidget):
             if name == 'state':
                 self.pending = False
                 self.overview.setText(status_text(value,self.runtime.grade_monitor.settings()))
+                if value.get('personal_diary',{}).get('connected'):
+                    self.overview.setText('Используется ваш личный дневник. Управление и история доступны кнопкой «Открыть личный дневник». Прежний мониторинг владельца отключён, чтобы не было дублирующих проверок.')
                 if not self.dirty or self.force_load:
                     self.apply_settings(value); self.dirty = False; self.force_load = False
                 elif value.get('config_revision',0) != self.expected_revision:
@@ -155,6 +162,13 @@ class GradePanel(QWidget):
             elif name == 'saved':
                 sync_settings(self.vault,value['settings']); self.apply_settings(value['settings']); self.dirty = False
                 self.status.setText('Общие настройки подтверждены облаком и будут получены компьютером автоматически.')
+            elif name == 'personal':
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                from urllib.parse import urlsplit
+                expected=urlsplit(self.vault.get('cloud:connection')['url']);actual=urlsplit(value['url'])
+                if actual.scheme!='https' or actual.netloc!=expected.netloc or actual.path!='/diary/connect':raise ValueError('Unexpected diary address')
+                QDesktopServices.openUrl(QUrl(value['url']));self.status.setText('Личный дневник открыт в браузере.')
             else: self.status.setText(value if isinstance(value,str) else 'Запрос принят.')
         except Exception as error:
             if name == 'state':

@@ -1,0 +1,2 @@
+# Build dependency. Complete prototype bundles Chromium; end users install nothing.
+playwright==1.65.3

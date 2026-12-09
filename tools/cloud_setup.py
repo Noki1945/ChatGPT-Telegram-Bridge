@@ -79,7 +79,7 @@ def main():
             # Never drop Telegram's pending updates during migration.
             response = client.post('https://api.telegram.org/bot' + vault.get('telegram') + '/setWebhook', json={
                 'url': args.url + '/telegram', 'secret_token': vault.get('cloud:webhook_secret'),
-                'allowed_updates': ['message'], 'max_connections': 1, 'drop_pending_updates': False})
+                'allowed_updates': ['message','callback_query'], 'max_connections': 1, 'drop_pending_updates': False})
             if response.status_code != 200 or not response.json().get('ok'):
                 raise ValueError('Webhook setup failed')
             print('Cloud webhook activated. Restart the updated desktop app for heartbeat.')

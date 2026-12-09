@@ -31,6 +31,12 @@ class Runtime:
         self.grade_monitor = GradeMonitor(self.vault, self.store.get('user_id'), self.auth, self.inference)
         self.bot.grade_monitor = self.grade_monitor
         self.cloud_agent = CloudAgent(self.vault, notify)
+        from .local_ai import LocalAIService
+        self.local_ai = LocalAIService()
+        from .local_inference import LocalInference
+        self.cloud_agent.local_ai=self.local_ai
+        self.cloud_agent.local_inference=LocalInference(self.local_ai)
+        self.grade_monitor.local_inference=self.cloud_agent.local_inference
         self.bot_future = None
 
     def submit(self, coroutine):
@@ -53,6 +59,7 @@ class Runtime:
                     delay = min(delay*2, 60)
             tasks = [asyncio.create_task(reconnect()),
                      asyncio.create_task(self.grade_monitor.run())]
+            if self.store.get('local_ai_enabled',False):tasks.append(asyncio.create_task(self.local_ai.run()))
             try: await asyncio.gather(*tasks)
             finally:
                 for task in tasks: task.cancel()
