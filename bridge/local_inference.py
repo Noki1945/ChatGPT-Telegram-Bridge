@@ -134,6 +134,25 @@ class LocalInference:
     def __init__(self,service):
         self.service=service;self.web=WebTools();self.lock=asyncio.Lock();self.pending=0;self.ocr_cache={};self.thermal=ThermalGuard(service)
 
+    async def standby(self):
+        """Warm the primary model once and monitor retained weights while idle."""
+        warmed=False
+        while True:
+            await asyncio.sleep(5)
+            if not self.service.ready or self.pending:continue
+            try:
+                async with self.lock:
+                    await self.thermal.check()
+                    if not self.service.fast_mode:
+                        await self.service.emergency_unload();warmed=False
+                        continue
+                if not warmed:
+                    await self.generate({'model':LARGE_FAST,'messages':[{'role':'user','content':'Ответь одним словом: готов.'}]})
+                    warmed=True
+            except (LocalError,ThermalError,httpx.HTTPError):
+                await self.service.emergency_unload()
+                await asyncio.sleep(30)
+
     async def read_image(self,images,scope):
         key=(str(scope),hashlib.sha256(''.join(images).encode('ascii')).hexdigest())
         cached=self.ocr_cache.get(key) if scope else None
@@ -194,20 +213,24 @@ class LocalInference:
         self.pending+=1;started=time.perf_counter()
         try:
             async with self.lock,self.thermal.guard():
-                free=await self.service.gpu_free_mb() if hasattr(self.service,'gpu_free_mb') else None
+                retained_ram=0
+                if hasattr(self.service,'available_memory'):
+                    free,retained_ram=await self.service.available_memory(LOCAL_MODEL if images and mode!=FAST_VISION else model)
+                else:
+                    free=await self.service.gpu_free_mb() if hasattr(self.service,'gpu_free_mb') else None
                 if free is None and hasattr(self.service,'gpu_free_mb'):raise LocalError('local_gpu')
                 if free is not None and free<(3800 if model==FAST_MODEL else 8000):raise LocalError('local_memory')
                 if (solver or mode in (LARGE_FAST,THINK_27,FAST_14,THINK_14)) and hasattr(self.service,'ram_free_mb'):
                     ram=self.service.ram_free_mb()
-                    if ram is None or ram<8000:raise LocalError('local_ram')
+                    if ram is None or ram+retained_ram<8000:raise LocalError('local_ram')
                 ocr_started=time.perf_counter()
                 recognized=await self.read_image(images,spec.get('dialog_scope')) if images and mode!=FAST_VISION else ''
                 large_layers=12
                 if mode in (LARGE_FAST,THINK_27):
-                    available=await self.service.gpu_free_mb()
+                    available=(await self.service.available_memory(model))[0] if hasattr(self.service,'available_memory') else await self.service.gpu_free_mb()
                     if available is None:raise LocalError('local_gpu')
                     if available<8000:raise LocalError('local_memory')
-                    large_layers=qwen27_gpu_layers(available)
+                    large_layers=self.service.gpu_layers.setdefault(model,qwen27_gpu_layers(available)) if hasattr(self.service,'gpu_layers') else qwen27_gpu_layers(available)
                 ocr_ms=round((time.perf_counter()-ocr_started)*1000)
                 web_started=time.perf_counter()
                 sources=await self.evidence(latest,bool(spec.get('search_required')),spec.get('search_domains',[]))
@@ -232,7 +255,7 @@ class LocalInference:
                     history[0]['content']+=' Нечитаемые слова не угадывай: попроси чёткий крупный снимок нужного номера. Для тестов пиши только номер — ответ.'
                     if mode==FAST_VISION:history[-1]['images']=images
                 if not self.service.ready:raise LocalError('local_unavailable')
-                free=await self.service.gpu_free_mb() if hasattr(self.service,'gpu_free_mb') else None
+                free=(await self.service.available_memory(model))[0] if hasattr(self.service,'available_memory') else await self.service.gpu_free_mb() if hasattr(self.service,'gpu_free_mb') else None
                 if free is None and hasattr(self.service,'gpu_free_mb'):raise LocalError('local_gpu')
                 if free is not None and free<(3800 if model==FAST_MODEL else 8000):raise LocalError('local_memory')
                 self.service.last_model=model
@@ -240,7 +263,7 @@ class LocalInference:
                 async with httpx.AsyncClient(trust_env=False,timeout=httpx.Timeout(None,connect=3)) as client:
                     try:
                         async with client.stream('POST',self.service.url+'/api/chat',json={
-                            'model':model,'messages':history,'stream':True,'think':reasoning if solver else mode in (THINK_9,THINK_14,THINK_27),'keep_alive':0,
+                            'model':model,'messages':history,'stream':True,'think':reasoning if solver else mode in (THINK_9,THINK_14,THINK_27),'keep_alive':-1 if getattr(self.service,'fast_mode',False) else 0,
                             'options':{'num_ctx':4096 if model==FAST_MODEL else 16384 if solver or mode in (THINK_9,THINK_14,THINK_27) else 8192,'num_predict':-1,'temperature':SOLVER_TEMPERATURE if solver else 0,'seed':42,**({'num_thread':6,'num_gpu':16,'use_mmap':True} if solver else {'num_thread':6,'num_gpu':large_layers,'use_mmap':True} if mode in (LARGE_FAST,THINK_27) else {'num_thread':6,'num_gpu':24,'use_mmap':True} if mode in (FAST_14,THINK_14) else {'num_gpu':-1})}}) as response:
                             if response.status_code!=200:raise LocalError('local_inference')
                             async for line in response.aiter_lines():
@@ -262,9 +285,10 @@ class LocalInference:
                                 if event.get('done'):done=event;break
                     finally:
                         # Also unload after cancellation or a broken stream.
-                        try:
-                            await asyncio.wait_for(client.post(self.service.url+'/api/generate',json={'model':model,'keep_alive':0}),3)
-                        except (httpx.HTTPError,TimeoutError):pass
+                        if not getattr(self.service,'fast_mode',False) or done is None or done.get('done_reason')=='length' or not ''.join(parts).strip():
+                            try:
+                                await asyncio.wait_for(client.post(self.service.url+'/api/generate',json={'model':model,'keep_alive':0}),3)
+                            except (httpx.HTTPError,TimeoutError):pass
                 if done is None or done.get('done_reason')=='length' or not ''.join(parts).strip():raise LocalError('local_incomplete')
                 return {'text':plain_math(''.join(parts)),'web_used':bool(sources),'sources':[s['url'] for s in sources],
                     'usage':{'input_tokens':done.get('prompt_eval_count',0),'output_tokens':done.get('eval_count',0),'total_tokens':done.get('prompt_eval_count',0)+done.get('eval_count',0)},

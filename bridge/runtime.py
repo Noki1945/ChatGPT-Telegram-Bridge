@@ -32,7 +32,7 @@ class Runtime:
         self.bot.grade_monitor = self.grade_monitor
         self.cloud_agent = CloudAgent(self.vault, notify)
         from .local_ai import LocalAIService
-        self.local_ai = LocalAIService()
+        self.local_ai = LocalAIService(fast_mode=self.store.get('local_ai_fast_mode',True))
         from .local_inference import LocalInference
         self.cloud_agent.local_ai=self.local_ai
         self.cloud_agent.local_inference=LocalInference(self.local_ai)
@@ -59,7 +59,9 @@ class Runtime:
                     delay = min(delay*2, 60)
             tasks = [asyncio.create_task(reconnect()),
                      asyncio.create_task(self.grade_monitor.run())]
-            if self.store.get('local_ai_enabled',False):tasks.append(asyncio.create_task(self.local_ai.run()))
+            if self.store.get('local_ai_enabled',False):
+                tasks.append(asyncio.create_task(self.local_ai.run()))
+                tasks.append(asyncio.create_task(self.cloud_agent.local_inference.standby()))
             try: await asyncio.gather(*tasks)
             finally:
                 for task in tasks: task.cancel()

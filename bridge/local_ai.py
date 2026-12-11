@@ -12,11 +12,13 @@ from .local_inference import LOCAL_MODEL
 
 
 class LocalAIService:
-    def __init__(self,root=None):
+    def __init__(self,root=None,fast_mode=False):
         self.root=Path(root) if root else Path.home()/'LocalAI'
         self.process=None
         self.job=None
         self.ready=False
+        self.fast_mode=fast_mode
+        self.gpu_layers={}
         self.last_model=LOCAL_MODEL
         self.url='http://127.0.0.1:11434'
 
@@ -66,8 +68,7 @@ class LocalAIService:
                     except httpx.HTTPError:pass
                     await asyncio.sleep(.5)
                 else:raise RuntimeError('Local model server unavailable')
-                # No warm-up or model loading: an idle application uses no model VRAM.
-                logging.getLogger('bridge').info('Local model server ready; weights load only per request')
+                logging.getLogger('bridge').info('Local model server ready; fast mode: %s',self.fast_mode)
                 self.ready=(self.root/'models/manifests/registry.ollama.ai/library/qwen3.5/9b').is_file()
                 await asyncio.Event().wait()
             except asyncio.CancelledError:raise
@@ -101,6 +102,24 @@ class LocalAIService:
                 return int(result.stdout.strip().splitlines()[0]) if result.returncode==0 else None
             except (OSError,ValueError,subprocess.TimeoutExpired):return None
         return await asyncio.to_thread(read)
+
+    async def available_memory(self,model):
+        """Reuse our resident allocation; release a different model before loading."""
+        async with httpx.AsyncClient(trust_env=False,timeout=10) as client:
+            status=await client.get(self.url+'/api/ps');status.raise_for_status()
+            names={m.get('name') for m in status.json().get('models',[])}
+            self.gpu_layers={name:layers for name,layers in self.gpu_layers.items() if name in names}
+            resident=0;ram=0
+            for loaded in status.json().get('models',[]):
+                if loaded.get('name')==model:
+                    resident+=loaded.get('size_vram',0)//1048576
+                    ram+=max(0,loaded.get('size',0)-loaded.get('size_vram',0))//1048576
+                else:
+                    self.gpu_layers.pop(loaded.get('name'),None)
+                    response=await client.post(self.url+'/api/generate',json={'model':loaded['name'],'keep_alive':0})
+                    response.raise_for_status()
+            free=await self.gpu_free_mb()
+            return (None if free is None else free+resident),ram
 
     async def gpu_temperature(self):
         def read():

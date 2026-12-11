@@ -101,7 +101,14 @@ class CloudWindow(QMainWindow):
         self.local_ai_startup.setChecked(self.store.get('local_ai_enabled',False))
         self.local_ai_startup.toggled.connect(lambda enabled:self.store.set('local_ai_enabled',enabled))
         settings.addWidget(self.local_ai_startup)
-        self.label(settings,'Модель загружается только на время запроса и затем освобождает видеопамять. Перезапустите приложение после изменения этого переключателя. Крестик закрывает приложение и его локальный сервер.')
+        self.local_fast=QCheckBox('Быстрый режим — держать локальную модель в памяти')
+        self.local_fast.setChecked(self.store.get('local_ai_fast_mode',True))
+        def set_fast(enabled):
+            self.store.set('local_ai_fast_mode',enabled)
+            self.runtime.local_ai.fast_mode=enabled
+        self.local_fast.toggled.connect(set_fast)
+        settings.addWidget(self.local_fast)
+        self.label(settings,'Быстрый режим прогревает основную 27B при запуске и сохраняет последнюю модель в RAM и видеопамяти. При смене модели или обработке фото возможна повторная загрузка. Выключите для освобождения памяти между ответами. Защита от перегрева действует и в простое. Запуск локального сервера меняется после перезапуска приложения; крестик освобождает его ресурсы.')
         from .help_view import document_help
         self.button(settings,'Локальная Qwen: запуск, чаты, память и поиск',lambda:document_help(self,'LOCAL_AI.md','Локальная Qwen — инструкция'))
         self.label(settings, 'ВОЗМОЖНОСТИ ОБОИХ СЕРВЕРОВ\n• Интернет: поиск и чтение доступных публичных страниц, если переключатель включён.\n• Входящие: фото, PDF и TXT до 512 КБ на файл.\n• Ответы: текст, моноширинные таблицы, простые PNG-схемы по прямой просьбе.\n• Художественная генерация изображений, голосовые, DOCX и отправка произвольных файлов пока не подключены.')

@@ -181,6 +181,43 @@ async def test_local_stream_requires_completion_and_always_unloads(monkeypatch,c
 
 
 @pytest.mark.asyncio
+async def test_fast_mode_reuses_success_but_unloads_broken_stream(monkeypatch):
+    real=httpx.AsyncClient;calls=[];complete=True
+    def handler(request):
+        if request.url.path=='/api/ps':return httpx.Response(200,json={'models':[]})
+        body=json.loads(request.content);calls.append((request.url.path,body))
+        if request.url.path=='/api/generate':return httpx.Response(200,json={'done':True})
+        assert body['keep_alive']==-1
+        events=[{'message':{'content':'6'}}]
+        if complete:events.append({'done':True,'eval_count':1})
+        return httpx.Response(200,text='\n'.join(json.dumps(x) for x in events))
+    monkeypatch.setattr(httpx,'AsyncClient',lambda **kw:real(transport=httpx.MockTransport(handler),**kw))
+    runner=LocalInference(SimpleNamespace(ready=True,fast_mode=True,url='http://127.0.0.1:11434'))
+    spec={'messages':[{'role':'user','content':'2+4'}]}
+    assert (await runner.generate(spec))['text']=='6'
+    assert all(path!='/api/generate' for path,_ in calls)
+    complete=False
+    with pytest.raises(LocalError,match='local_incomplete'):await runner.generate(spec)
+    assert calls[-1][0]=='/api/generate' and calls[-1][1]['keep_alive']==0
+
+
+@pytest.mark.asyncio
+async def test_resident_memory_is_reusable_and_other_model_released(monkeypatch):
+    real=httpx.AsyncClient;unloaded=[]
+    def handler(request):
+        if request.url.path=='/api/ps':return httpx.Response(200,json={'models':[
+            {'name':'qwen3.5:27b','size_vram':9000*1048576,'size':18000*1048576},
+            {'name':'other','size_vram':1000*1048576}]})
+        unloaded.append(json.loads(request.content));return httpx.Response(200,json={'done':True})
+    monkeypatch.setattr(httpx,'AsyncClient',lambda **kw:real(transport=httpx.MockTransport(handler),**kw))
+    service=LocalAIService(fast_mode=True)
+    async def free():return 1500
+    service.gpu_free_mb=free
+    assert await service.available_memory('qwen3.5:27b')==(10500,9000)
+    assert unloaded==[{'model':'other','keep_alive':0}]
+
+
+@pytest.mark.asyncio
 async def test_existing_independent_server_is_not_taken_over(tmp_path,monkeypatch):
     (tmp_path/'ollama').mkdir();(tmp_path/'ollama/ollama.exe').touch()
     real=httpx.AsyncClient
