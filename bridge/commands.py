@@ -6,7 +6,7 @@ RESERVED.update({'gm', *(f'g{i}' for i in range(1,8))})
 from .bot_menu import PAGE_COMMANDS
 RESERVED.update(PAGE_COMMANDS)
 RESERVED.add('q')
-RESERVED.update(('r','rc'))
+RESERVED.update(('r','rc','warm'))
 
 
 def normalize_title(title):

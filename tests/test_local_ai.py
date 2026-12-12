@@ -218,6 +218,89 @@ async def test_resident_memory_is_reusable_and_other_model_released(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_search_query_does_not_include_private_attachment_content(monkeypatch):
+    real=httpx.AsyncClient;searched=[]
+    def handler(request):
+        if request.url.path=='/api/generate':return httpx.Response(200,json={'done':True})
+        if request.url.path=='/api/ps':return httpx.Response(200,json={'models':[]})
+        return httpx.Response(200,text=json.dumps({'message':{'content':'Ответ'},'done':True}))
+    monkeypatch.setattr(httpx,'AsyncClient',lambda **kw:real(transport=httpx.MockTransport(handler),**kw))
+    runner=LocalInference(SimpleNamespace(ready=True,url='http://127.0.0.1:11434'))
+    async def evidence(text,required,domains):searched.append(text);return []
+    runner.evidence=evidence
+    await runner.generate({'messages':[{'role':'user','content':'Private attachment: confidential text'}],'search_required':True,'search_query':'public question'})
+    assert searched==['public question']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode,think',[(FAST_TEXT,False),(STRONG_PHOTO,'low')])
+async def test_manual_warm_retains_weights_without_full_generation_or_history(monkeypatch,mode,think):
+    calls=[];real=httpx.AsyncClient
+    def handler(request):
+        body=json.loads(request.content);calls.append((request.url.path,body))
+        assert request.url.path=='/api/chat'
+        assert body['keep_alive']==-1 and body['options']['num_predict']==1 and body['think']==think
+        return httpx.Response(200,text=json.dumps({'done':True,'done_reason':'length','message':{'content':''}}))
+    monkeypatch.setattr(httpx,'AsyncClient',lambda **kw:real(transport=httpx.MockTransport(handler),**kw))
+    service=SimpleNamespace(ready=True,fast_mode=False,url='http://127.0.0.1:11434')
+    runner=LocalInference(service)
+    result=await runner.warm(mode)
+    assert service.fast_mode and runner.warmed and runner.pending==0
+    assert 'готова' in result['text'] and len(calls)==1
+    service.ready=False;service.fast_mode=False
+    with pytest.raises(LocalError):await runner.warm(FAST_TEXT)
+    assert service.fast_mode is False
+
+
+@pytest.mark.asyncio
+async def test_manual_unload_releases_weights_but_keeps_owned_server(monkeypatch):
+    real=httpx.AsyncClient;loaded=True;unloads=[]
+    def handler(request):
+        nonlocal loaded
+        if request.url.path=='/api/ps':return httpx.Response(200,json={'models':[{'name':'qwen3.5:9b'}] if loaded else []})
+        unloads.append(json.loads(request.content));loaded=False
+        return httpx.Response(200,json={'done':True})
+    monkeypatch.setattr(httpx,'AsyncClient',lambda **kw:real(transport=httpx.MockTransport(handler),**kw))
+    service=LocalAIService(fast_mode=True);process=object();service.process=process;service.ready=True
+    runner=LocalInference(service);runner.warmed=True
+    await runner.unload()
+    assert unloads==[{'model':'qwen3.5:9b','keep_alive':0}]
+    assert not service.fast_mode and not runner.warmed and service.ready and service.process is process
+    service.process=None
+    assert await service.unload_models() is False
+
+
+@pytest.mark.asyncio
+async def test_unload_waits_for_inference_lock_and_disables_retention_first():
+    calls=[]
+    async def release():calls.append('released');return True
+    service=SimpleNamespace(ready=True,fast_mode=True,unload_models=release)
+    runner=LocalInference(service)
+    await runner.lock.acquire()
+    task=asyncio.create_task(runner.unload())
+    await asyncio.sleep(0)
+    assert not service.fast_mode and not calls and not task.done()
+    runner.lock.release();await task
+    assert calls==['released'] and not runner.warmed
+
+
+@pytest.mark.asyncio
+async def test_startup_monitor_does_not_preload_even_when_fast_mode_is_enabled():
+    service=SimpleNamespace(ready=True,fast_mode=True)
+    runner=LocalInference(service);checked=asyncio.Event();calls=[]
+    async def check():checked.set()
+    async def warm(*args):calls.append(args)
+    runner.thermal.check=check;runner.warm=warm
+    task=asyncio.create_task(runner.standby())
+    try:
+        await asyncio.wait_for(checked.wait(),6)
+        await asyncio.sleep(0)
+        assert calls==[] and not runner.warmed
+    finally:
+        task.cancel();await asyncio.gather(task,return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_existing_independent_server_is_not_taken_over(tmp_path,monkeypatch):
     (tmp_path/'ollama').mkdir();(tmp_path/'ollama/ollama.exe').touch()
     real=httpx.AsyncClient

@@ -45,7 +45,7 @@ export async function scopedConfig(env,c,m){
  }
  const isOwner=user===c.user_id;
  if(own?.provider==='default'&&isOwner)live=null;
- return {...c,request_user:user,connection:live,web:live?!!JSON.parse(live.options||'{}').web:c.web,model:live&&live.provider!=='shared'?live.model:c.model,account:live?'user:'+user+':'+(live.provider==='local'?'local':live.provider==='shared'||live.provider==='default'?'chatgpt':'api:'+live.provider):isOwner||(!protectedAccess&&m.chat.type!=='private')?'user:'+user+':chatgpt':'unconnected:'+user,block_generation:!isOwner&&!live&&(protectedAccess||m.chat.type==='private'||own?.provider==='deepseek_web')};
+ return {...c,request_user:user,connection:live,web:live?!!JSON.parse(live.options||'{}').web:c.web,model:live&&live.provider!=='shared'?live.model:c.model,account:live?'user:'+user+':'+(live.provider==='local'?'local':live.provider==='shared'||live.provider==='default'?'chatgpt':'api:'+live.provider):isOwner||(!protectedAccess&&m.chat.type!=='private')?'user:'+user+':chatgpt':'unconnected:'+user,block_generation:(c.provider_only&&!live)||(!isOwner&&!live&&(protectedAccess||m.chat.type==='private'||own?.provider==='deepseek_web'))};
 }
 export async function issueSession(env,user,channel='telegram'){
  const token=b64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -137,9 +137,11 @@ export async function connectionMenu(env,m,c,origin,kind='account'){
  const token=await issueSession(env,m.from.id);
  const link=(provider,advanced=false)=>({url:origin+'/connect?provider='+provider+(advanced?'&advanced=1':'')+'#session='+token});
  if(['start','account','chatgpt'].includes(kind)){
-  const connected=!!c.connection||m.from.id===c.user_id;
+  if(c.provider_only&&!c.connection)return {text:'Выберите подключение нейросети.',reply_markup:{inline_keyboard:[[{text:'Подключить нейросеть',callback_data:'ui:providers'}]]}};
+ const connected=!c.block_generation&&(!!c.connection||m.from.id===c.user_id);
   return {text:connected?'Можно отправить вопрос.':'ChatGPT\nДля доступа введите пароль.',reply_markup:{inline_keyboard:[
    ...(connected?[[...(c.connection?.provider==='local'?[{text:'Мой чат',callback_data:'ui:chats'},{text:'Очистить',callback_data:'ui:reset'}]:[{text:'Новый чат',callback_data:'ui:new'},{text:'Мои чаты',callback_data:'ui:chats'}])]]:[[{text:'Ввести пароль',web_app:link('shared')}]]),
+   ...(c.connection?.provider==='local'?[[{text:'Загрузить модель в память ПК',callback_data:'ui:warm'}]]:[]),
    [{text:'Настройки',callback_data:'ui:settings'}]]}};
  }
  return {text:'Подключение',reply_markup:{inline_keyboard:[
@@ -163,6 +165,41 @@ export async function connectionEndpoint(request,env,c){
  if(url.pathname==='/admin/connection'&&request.method==='POST'){
   if(request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET||!env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
   const p=await request.json();
+  if(p.action==='owner_provider'){
+   if(typeof c==='function')c=await c();
+   if(!Number.isSafeInteger(c.user_id)||c.user_id<=0)return json({error:'Owner is not configured'},409);
+   let provider=p.provider,model=p.model||'',catalog=[],secret='',epoch=null;
+   if(provider==='chatgpt'){
+    if(p.credentials){
+     const record=p.credentials;
+     if(!record.refresh_token||!record.client_id||record.client_id==='dynamic_agent_client')return json({error:'Invalid ChatGPT credentials'},400);
+     await q(env,'INSERT OR REPLACE INTO credentials VALUES(1,?)',await encrypt(record,env.CREDENTIAL_KEY)).run();
+     await q(env,"INSERT OR REPLACE INTO settings VALUES('provider_only','false')").run();
+     if(typeof p.model==='string'&&p.model)await q(env,"INSERT OR REPLACE INTO settings VALUES('model',?)",JSON.stringify(p.model)).run();
+    }
+    if(!await q(env,'SELECT id FROM credentials WHERE id=1').first())return json({error:'ChatGPT is not connected'},409);
+    if(p.password)await sharedPassword(env,p.password);
+    await q(env,'DELETE FROM user_connections WHERE user_id=?',c.user_id).run();
+    return json({ok:true,provider:'chatgpt'});
+   }
+   if(provider==='local'){
+    if(!LOCAL_MODELS.some(m=>m.slug===model))return json({error:'Unknown local model'},400);
+    let policy=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='local_access'").first())?.value||'null');
+    if(p.password){await sharedPassword(env,p.password,'local_access');policy=JSON.parse((await q(env,"SELECT value FROM settings WHERE key='local_access'").first()).value);}
+    if(!policy)return json({error:'Set local access password'},400);
+    epoch=policy.epoch;catalog=LOCAL_MODELS;
+   }else if(provider==='workers_ai'){
+    if(!env.AI||!FREE_MODELS.some(m=>m.slug===model))return json({error:'Unknown free model'},400);
+    catalog=FREE_MODELS;
+   }else{
+    if(!Object.hasOwn(PROVIDERS,provider))return json({error:'Unknown provider'},400);
+    catalog=await apiCatalog(provider,p.key);
+    if(!catalog.some(m=>m.slug===model))return json({error:'Choose returned model'},400);
+    secret=await encrypt({user_id:c.user_id,key:p.key},env.CREDENTIAL_KEY);
+   }
+   await q(env,'INSERT OR REPLACE INTO user_connections VALUES(?,?,?,?,?,?,?,?,?)',c.user_id,crypto.randomUUID(),provider,model,JSON.stringify(catalog),secret,epoch,now(),JSON.stringify({web:p.web!==false})).run();
+   return json({ok:true,provider,model});
+  }
   if(p.action==='status')return json({local_model:LOCAL_MODEL,shared_access_configured:!!(await q(env,"SELECT 1 FROM settings WHERE key='shared_access'").first()),free_binding:!!env.AI,free_models:FREE_MODELS});
   if(p.action==='test_free'){
    if(!env.AI)return json({error:'Free model unavailable'},503);

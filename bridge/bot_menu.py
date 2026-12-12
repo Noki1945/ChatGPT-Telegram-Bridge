@@ -25,7 +25,7 @@ PAGES = {
     'effort': ('Усилие', [
         [('Низкое', 'low'), ('Среднее', 'medium'), ('Высокое', 'high')], [('Назад', 'settings')]]),
 }
-ACTIONS = dict(settings='/settings', account='/account', providers='/providers', diary='/diary',new='/0',chats='/l',reset='/r',
+ACTIONS = dict(settings='/settings', account='/account', providers='/providers', diary='/diary',new='/0',chats='/l',reset='/r',warm='/warm',
     chatgpt='/chatgpt', apikey='/apikey', endpoint='/endpoint', free='/free', website='/website',
     diary_login='/diarylogin', effort='/effort', models='/m', quota='/q', help='/h',
     changes='/g1', below='/g2', allgrades='/g3', check='/g4', history='/g5', grade_status='/g7',

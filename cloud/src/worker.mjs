@@ -216,6 +216,18 @@ async function process(env,messages,c,job){
   const m=messages[0],chat=m.chat.id,account=c.account;
   let text=messages.map(m=>m.text||m.caption||'').filter(Boolean).join('\n').trim();
   const cmd=command(text);
+  if(cmd?.[0]==='warm'){
+    if(c.block_generation||c.connection?.provider!=='local')return send(env,m,'Сначала выберите модели на компьютере в /account.');
+    const key='warm_last:'+m.from.id;
+    const last=Number(JSON.parse((await q(env,'SELECT value FROM settings WHERE key=?',key).first())?.value||'0'));
+    if(Date.now()-last<30000)return send(env,m,'Подождите 30 секунд перед следующим прогревом.');
+    await setting(env,key,Date.now());
+    const active=await q(env,'SELECT d.model,d.effort FROM active a JOIN dialogs d ON d.id=a.dialog WHERE a.chat=? AND a.account=?',chat,account).first();
+    const model=active?.model||c.connection.model;
+    await send(env,m,'Загружаю '+model+' в память компьютера…');
+    const result=await desktopInference(env,{},'',job,{kind:'local_warm',model,effort:active?.effort||'low'});
+    return send(env,m,result?.text||'Компьютер недоступен. Запустите приложение на ПК.');
+  }
   if(m.chat.type==='private'&&['start','account','providers','apikey','endpoint','free','chatgpt'].includes(cmd?.[0])){
     const page=await connectionMenu(env,m,c,m._origin||'https://invalid.example',cmd[0]);return send(env,m,page.text,null,page.reply_markup);
   }
@@ -226,6 +238,7 @@ async function process(env,messages,c,job){
   const menu=menuPage(cmd?.[0]==='start'?'settings':cmd?.[0]);
   if(menu){
     if(m.chat.type!=='private')return send(env,m,'Личные настройки открываются в личном чате с ботом.');
+    if(cmd?.[0]==='settings'&&c.connection?.provider==='local')menu.reply_markup.inline_keyboard.push([{text:'Загрузить модель в память ПК',callback_data:'ui:warm'}]);
     return send(env,m,menu.text,null,menu.reply_markup);
   }
   if(cmd&&GRADE_COMMANDS.includes(cmd[0])){
@@ -336,7 +349,8 @@ async function process(env,messages,c,job){
 async function bootstrap(env,payload){
   if((await config(env)).ready)throw new PublicError('Already initialized');
   const c=payload.config,record=payload.credentials;
-  if(!Number.isSafeInteger(c?.user_id)||c.user_id<=0||!c.account||!record?.refresh_token||!record.client_id||record.client_id==='dynamic_agent_client')throw new PublicError('Invalid setup');
+  const providerOnly=c?.provider_only===true&&!record;
+  if(!Number.isSafeInteger(c?.user_id)||c.user_id<=0||!c.account||(!providerOnly&&(!record?.refresh_token||!record.client_id||record.client_id==='dynamic_agent_client')))throw new PublicError('Invalid setup');
   // The VM/server owns a new host ID; never copy the desktop host identity.
   c.host_id='urn:uuid:'+crypto.randomUUID();
   const tables={dialogs:['id','chat','account','title','created','model','effort','watch'],messages:['id','dialog','role','content','created'],active:['chat','account','dialog'],links:['chat','message','dialog']};
@@ -345,7 +359,7 @@ async function bootstrap(env,payload){
     for(let i=0;i<rows.length;i+=50)await env.DB.batch(rows.slice(i,i+50).map(r=>q(env,`INSERT OR IGNORE INTO ${table}(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`,...columns.map(k=>r[k]??null))));
   }
   for(const [key,value] of Object.entries(c))await setting(env,key,value);
-  await q(env,'INSERT OR REPLACE INTO credentials VALUES(1,?)',await encrypt(record,env.CREDENTIAL_KEY)).run();
+  if(record)await q(env,'INSERT OR REPLACE INTO credentials VALUES(1,?)',await encrypt(record,env.CREDENTIAL_KEY)).run();
   await setting(env,'ready',true);return {ok:true};
 }
 export default {
@@ -393,6 +407,13 @@ export default {
       if(webhook.url)await telegram(env,'setWebhook',{url:webhook.url,secret_token:env.WEBHOOK_SECRET,allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false});
       return json({ok:true,commands:commands.length,callbacks:true});
     }
+    if(url.pathname==='/admin/setup'&&request.method==='POST'){
+      if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      const p=await boundedJSON(request,4096);
+      if(!Number.isSafeInteger(p.user_id)||p.user_id<=0||(p.group_id!==null&&(!Number.isSafeInteger(p.group_id)||p.group_id>=0)))return json({error:'Invalid owner or group'},400);
+      await env.DB.batch([q(env,"INSERT OR REPLACE INTO settings VALUES('user_id',?)",JSON.stringify(p.user_id)),q(env,"INSERT OR REPLACE INTO settings VALUES('group_id',?)",JSON.stringify(p.group_id)),q(env,"INSERT OR REPLACE INTO settings VALUES('group_all',?)",JSON.stringify(p.group_id!==null))]);
+      return json({ok:true});
+    }
     if(url.pathname==='/admin/dialogs/migrate-personal'&&request.method==='POST'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
       const p=await request.json().catch(()=>({})),result=await migratePersonal(env,await config(env,['user_id','account']),p.confirm);
@@ -405,8 +426,8 @@ export default {
     }
     if(url.pathname==='/admin/status'&&request.method==='GET'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
-      const c=await config(env,['ready','desktop_last','model','effort','web','local_ai_cooling']),credentials=await q(env,'SELECT id FROM credentials WHERE id=1').first();
-      const ready=!!(c.ready&&credentials&&env.TELEGRAM_TOKEN&&env.WEBHOOK_SECRET&&env.CREDENTIAL_KEY&&env.JOBS);
+      const c=await config(env,['ready','provider_only','desktop_last','model','effort','web','local_ai_cooling']),credentials=await q(env,'SELECT id FROM credentials WHERE id=1').first();
+      const ready=!!(c.ready&&(credentials||c.provider_only)&&env.TELEGRAM_TOKEN&&env.WEBHOOK_SECRET&&env.CREDENTIAL_KEY&&env.JOBS);
       const age=c.desktop_last?Math.max(0,Date.now()-Number(c.desktop_last)):null;
       const desktop=ready&&age!==null&&age<15000;
       const running=await q(env,"SELECT COUNT(*) AS n FROM inbox WHERE status='running'").first();
@@ -418,6 +439,10 @@ export default {
     if(url.pathname.startsWith('/desktop/')){
       if(!env.DESKTOP_SECRET||request.method!=='POST'||request.headers.get('Authorization')!=='Bearer '+env.DESKTOP_SECRET)return json({error:'Unauthorized'},401);
       const c=await config(env,['ready','local_ai_ready','local_ai_cooling','user_id']);if(!c.ready)return json({error:'Not ready'},503);
+      if(url.pathname==='/desktop/offline'){
+        await setting(env,'desktop_last',0);await setting(env,'local_ai_ready',false);
+        return json({ok:true});
+      }
       if(url.pathname==='/desktop/heartbeat'){
         await recoverStale(env);
         const heartbeat=await request.json().catch(()=>({}));
@@ -503,6 +528,11 @@ export default {
     }
     if(url.pathname==='/admin/models'){
       if(!env.ADMIN_SECRET||request.headers.get('Authorization')!=='Bearer '+env.ADMIN_SECRET)return json({error:'Unauthorized'},401);
+      const setup=await config(env,['provider_only','user_id']);
+      if(setup.provider_only){
+        const owner=await q(env,'SELECT catalog FROM user_connections WHERE user_id=?',setup.user_id).first();
+        return json({state:owner?'ready':'empty',models:owner?JSON.parse(owner.catalog):[]});
+      }
       if(request.method==='POST'){
         await setting(env,'catalog_state','pending');await env.JOBS.send({catalog:true});return json({ok:true});
       }

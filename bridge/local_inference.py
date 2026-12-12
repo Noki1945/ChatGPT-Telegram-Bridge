@@ -132,11 +132,21 @@ def context(messages,system,latest,budget=10000):
 
 class LocalInference:
     def __init__(self,service):
-        self.service=service;self.web=WebTools();self.lock=asyncio.Lock();self.pending=0;self.ocr_cache={};self.thermal=ThermalGuard(service)
+        self.service=service;self.web=WebTools();self.lock=asyncio.Lock();self.pending=0;self.ocr_cache={};self.thermal=ThermalGuard(service);self.warmed=False
+
+    async def warm(self,mode,effort=None):
+        previous=getattr(self.service,'fast_mode',False)
+        self.service.fast_mode=True
+        try:
+            result=await self.generate({'model':mode,'effort':effort,'warmup':True,'messages':[{'role':'user','content':'Привет'}]})
+            self.warmed=True
+            return {**result,'text':'Модель загружена в память и готова. Смена модели, перегрев или закрытие приложения могут её выгрузить.'}
+        except BaseException:
+            self.service.fast_mode=previous
+            raise
 
     async def standby(self):
-        """Warm the primary model once and monitor retained weights while idle."""
-        warmed=False
+        """Monitor retained weights; never preload a model at application startup."""
         while True:
             await asyncio.sleep(5)
             if not self.service.ready or self.pending:continue
@@ -144,14 +154,20 @@ class LocalInference:
                 async with self.lock:
                     await self.thermal.check()
                     if not self.service.fast_mode:
-                        await self.service.emergency_unload();warmed=False
+                        await self.service.emergency_unload();self.warmed=False
                         continue
-                if not warmed:
-                    await self.generate({'model':LARGE_FAST,'messages':[{'role':'user','content':'Ответь одним словом: готов.'}]})
-                    warmed=True
             except (LocalError,ThermalError,httpx.HTTPError):
                 await self.service.emergency_unload()
                 await asyncio.sleep(30)
+
+    async def unload(self):
+        if not self.service.ready:raise LocalError('local_unavailable')
+        self.service.fast_mode=False
+        async with self.lock:
+            self.service.fast_mode=False
+            if not await self.service.unload_models():raise LocalError('local_busy')
+            self.warmed=False
+        return {'text':'Модель выгружена. Удержание в памяти отключено. Следующий запрос или кнопка загрузки загрузит её заново.'}
 
     async def read_image(self,images,scope):
         key=(str(scope),hashlib.sha256(''.join(images).encode('ascii')).hexdigest())
@@ -209,6 +225,8 @@ class LocalInference:
         system=[m for m in messages[:1] if m.get('role')=='system']
         messages=system+[m for m in messages if m.get('role')!='system'][-15:]
         latest=messages[-1]['content']
+        search_query=spec.get('search_query',latest)
+        if not isinstance(search_query,str) or len(search_query.encode('utf-8'))>4000:raise LocalError('input_limit')
         if messages[-1].get('role')!='user' or not latest.strip() or len(latest.encode())>4000:raise LocalError('input_limit')
         self.pending+=1;started=time.perf_counter()
         try:
@@ -233,7 +251,7 @@ class LocalInference:
                     large_layers=self.service.gpu_layers.setdefault(model,qwen27_gpu_layers(available)) if hasattr(self.service,'gpu_layers') else qwen27_gpu_layers(available)
                 ocr_ms=round((time.perf_counter()-ocr_started)*1000)
                 web_started=time.perf_counter()
-                sources=await self.evidence(latest,bool(spec.get('search_required')),spec.get('search_domains',[]))
+                sources=await self.evidence(search_query,bool(spec.get('search_required')),spec.get('search_domains',[]))
                 web_ms=round((time.perf_counter()-web_started)*1000)
                 evidence=''
                 if sources:
@@ -263,8 +281,8 @@ class LocalInference:
                 async with httpx.AsyncClient(trust_env=False,timeout=httpx.Timeout(None,connect=3)) as client:
                     try:
                         async with client.stream('POST',self.service.url+'/api/chat',json={
-                            'model':model,'messages':history,'stream':True,'think':reasoning if solver else mode in (THINK_9,THINK_14,THINK_27),'keep_alive':-1 if getattr(self.service,'fast_mode',False) else 0,
-                            'options':{'num_ctx':4096 if model==FAST_MODEL else 16384 if solver or mode in (THINK_9,THINK_14,THINK_27) else 8192,'num_predict':-1,'temperature':SOLVER_TEMPERATURE if solver else 0,'seed':42,**({'num_thread':6,'num_gpu':16,'use_mmap':True} if solver else {'num_thread':6,'num_gpu':large_layers,'use_mmap':True} if mode in (LARGE_FAST,THINK_27) else {'num_thread':6,'num_gpu':24,'use_mmap':True} if mode in (FAST_14,THINK_14) else {'num_gpu':-1})}}) as response:
+                            'model':model,'messages':history,'stream':True,'think':('low' if solver else False) if spec.get('warmup') else reasoning if solver else mode in (THINK_9,THINK_14,THINK_27),'keep_alive':-1 if getattr(self.service,'fast_mode',False) else 0,
+                            'options':{'num_ctx':4096 if model==FAST_MODEL else 16384 if solver or mode in (THINK_9,THINK_14,THINK_27) else 8192,'num_predict':1 if spec.get('warmup') else -1,'temperature':SOLVER_TEMPERATURE if solver else 0,'seed':42,**({'num_thread':6,'num_gpu':16,'use_mmap':True} if solver else {'num_thread':6,'num_gpu':large_layers,'use_mmap':True} if mode in (LARGE_FAST,THINK_27) else {'num_thread':6,'num_gpu':24,'use_mmap':True} if mode in (FAST_14,THINK_14) else {'num_gpu':-1})}}) as response:
                             if response.status_code!=200:raise LocalError('local_inference')
                             async for line in response.aiter_lines():
                                 if not line:continue
@@ -285,11 +303,12 @@ class LocalInference:
                                 if event.get('done'):done=event;break
                     finally:
                         # Also unload after cancellation or a broken stream.
-                        if not getattr(self.service,'fast_mode',False) or done is None or done.get('done_reason')=='length' or not ''.join(parts).strip():
+                        if not getattr(self.service,'fast_mode',False) or done is None or (not spec.get('warmup') and (done.get('done_reason')=='length' or not ''.join(parts).strip())):
                             try:
                                 await asyncio.wait_for(client.post(self.service.url+'/api/generate',json={'model':model,'keep_alive':0}),3)
                             except (httpx.HTTPError,TimeoutError):pass
-                if done is None or done.get('done_reason')=='length' or not ''.join(parts).strip():raise LocalError('local_incomplete')
+                if done is None or (not spec.get('warmup') and (done.get('done_reason')=='length' or not ''.join(parts).strip())):raise LocalError('local_incomplete')
+                if getattr(self.service,'fast_mode',False):self.warmed=True
                 return {'text':plain_math(''.join(parts)),'web_used':bool(sources),'sources':[s['url'] for s in sources],
                     'usage':{'input_tokens':done.get('prompt_eval_count',0),'output_tokens':done.get('eval_count',0),'total_tokens':done.get('prompt_eval_count',0)+done.get('eval_count',0)},
                     'timing':{'first_token_ms':first,'inference_ms':round((time.perf_counter()-started)*1000),'web_ms':web_ms,'ocr_ms':ocr_ms,

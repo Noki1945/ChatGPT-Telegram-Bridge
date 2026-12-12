@@ -68,6 +68,9 @@ class CloudAgent:
                 finally:
                     for worker in workers: worker.cancel()
                     await asyncio.gather(*workers, return_exceptions=True)
+                    try:
+                        await client.post('/desktop/offline',json={},timeout=2)
+                    except httpx.HTTPError:pass
         finally:
             self.running = False
             tasks = list(self.jobs.values())
@@ -85,7 +88,10 @@ class CloudAgent:
             response.raise_for_status()
             spec = response.json()
             claimed = True
-            if spec.get('kind')=='local':
+            if spec.get('kind')=='local_warm':
+                if self.local_inference is None:result={'error':True,'code':'local_unavailable'}
+                else:result=await self.local_inference.warm(spec.get('model'),spec.get('effort'))
+            elif spec.get('kind')=='local':
                 if self.local_inference is None:
                     result={'error':True,'code':'local_unavailable'}
                 elif getattr(getattr(self.local_inference,'thermal',None),'blocked',False):result={'error':True,'code':'local_thermal'}

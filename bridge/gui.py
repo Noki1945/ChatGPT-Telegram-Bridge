@@ -71,6 +71,17 @@ class Window(QMainWindow):
         from .grades.panel import GradePanel
         self.grade_panel = GradePanel(self.runtime)
         self.grade_tab = QScrollArea(); self.grade_tab.setWidgetResizable(True); self.grade_tab.setWidget(self.grade_panel); self.pages.addWidget(self.grade_tab)
+        from .local_chat_panel import LocalChatPanel
+        self.local_chat=LocalChatPanel(self.runtime)
+        self.pages.addWidget(self.local_chat);self.nav.addItem('Локальный чат')
+        from .setup_wizard import open_setup
+        home_layout=self.pages.widget(0).widget().layout()
+        setup_button=self.button(home_layout,'Мастер настройки — бот, нейросети, облако',lambda:open_setup(self))
+        home_layout.removeWidget(setup_button);home_layout.insertWidget(2,setup_button)
+        warm_button=self.button(home_layout,'Загрузить локальную модель в память',lambda:(self.nav.setCurrentRow(5),self.local_chat.warm_model()))
+        home_layout.removeWidget(warm_button);home_layout.insertWidget(2,warm_button)
+        unload_button=self.button(home_layout,'Выгрузить модель из памяти',lambda:(self.nav.setCurrentRow(5),self.local_chat.unload_model()))
+        home_layout.removeWidget(unload_button);home_layout.insertWidget(3,unload_button)
         self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.nav.setCurrentRow(0)
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
@@ -91,6 +102,9 @@ class Window(QMainWindow):
             QTimer.singleShot(200, self.load_models)
         if self.store.get('auto_bot', False) or '--start-bot' in sys.argv:
             QTimer.singleShot(500, self.start_bot)
+        if not self.vault_configured() and '--smoke-test' not in sys.argv:QTimer.singleShot(600,lambda:open_setup(self))
+
+    def vault_configured(self):return bool(self.runtime.vault.get('telegram'))
 
     def page(self, title, subtitle):
         widget = QWidget()
@@ -200,7 +214,7 @@ class Window(QMainWindow):
         self.checks = {}
         for key, label in [('group_all', 'Отвечать всем участникам указанной группы'), ('wait_caption', 'Ждать вопрос к фото без подписи'), ('web', 'Запрашивать веб-поиск (если разрешён моделью)'),
                            ('voice', 'Локальное распознавание голоса'), ('startup', 'Автозапуск Windows'),
-                           ('auto_bot', 'Запускать бота при открытии приложения'), ('close_tray', 'Сворачивать в трей при закрытии')]:
+                           ('auto_bot', 'Запускать бота при открытии приложения')]:
             check = QCheckBox(label)
             check.setChecked(self.store.get(key, key == 'close_tray'))
             self.checks[key] = check
@@ -496,13 +510,10 @@ class Window(QMainWindow):
         ''')
 
     def closeEvent(self, event):
-        if not self.quitting and self.store.get('close_tray', True) and self.tray.isSystemTrayAvailable():
-            self.hide()
-            event.ignore()
-        else:
-            self.runtime.close()
-            event.accept()
-            QApplication.quit()
+        self.runtime.close()
+        self.tray.hide()
+        event.accept()
+        QApplication.quit()
 
     def quit(self):
         self.quitting = True
@@ -529,6 +540,9 @@ def main():
         if hasattr(window, 'servers'):
             window.servers.setCurrentIndex(0); window.tabs.setCurrentWidget(window.grade_tab)
         else: window.nav.setCurrentRow(4)
+    if '--setup' in sys.argv:
+        from .setup_wizard import open_setup
+        QTimer.singleShot(200,lambda:open_setup(window))
     if '--smoke-test' in sys.argv:
         QTimer.singleShot(1500, window.quit)
     return app.exec()

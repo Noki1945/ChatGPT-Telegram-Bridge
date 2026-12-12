@@ -83,6 +83,8 @@ class Runtime:
             self.submit(shutdown()).result(10)
         except (TimeoutError, concurrent.futures.CancelledError):
             pass
+        finally:
+            self.local_ai.force_close()
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(3)
 

@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QPainter, QPixmap, QIcon
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QLineEdit, QTextEdit, QComboBox, QCheckBox,
     QFormLayout, QMessageBox, QSystemTrayIcon, QMenu, QTabWidget, QScrollArea,
-    QTableWidget, QTableWidgetItem, QDialog, QDialogButtonBox)
+    QTableWidget, QTableWidgetItem, QDialog, QDialogButtonBox, QToolButton)
 from .gui import Events, icon, Window
 from .runtime import Runtime, autostart
 from .commands import reasoning_levels, resolve_effort
@@ -31,8 +31,11 @@ class CloudWindow(QMainWindow):
         self.selected_effort = 'low'
         self.setWindowTitle('ChatGPT Telegram Bridge — управление серверами')
         self.setWindowIcon(icon()); self.resize(1120, 860)
-        root = QWidget(); root_layout = QVBoxLayout(root); root_layout.setContentsMargins(22, 20, 22, 16); root_layout.setSpacing(16); self.setCentralWidget(root)
-        heading = QLabel('ChatGPT Telegram Bridge'); heading.setObjectName('title'); root_layout.addWidget(heading)
+        root = QWidget(); root_layout = QVBoxLayout(root); root_layout.setContentsMargins(16, 12, 16, 12); root_layout.setSpacing(9); self.setCentralWidget(root)
+        heading_row=QHBoxLayout();root_layout.addLayout(heading_row)
+        heading = QLabel('Telegram AI'); heading.setObjectName('title'); heading_row.addWidget(heading,1)
+        from .setup_wizard import open_setup
+        setup_button=QPushButton('Мастер настройки');setup_button.clicked.connect(lambda:open_setup(self));heading_row.addWidget(setup_button)
         subtitle = QLabel('Компьютер в приоритете · автоматический резерв · общие настройки'); subtitle.setObjectName('muted'); root_layout.addWidget(subtitle)
         cards = QHBoxLayout(); cards.setSpacing(12); root_layout.addLayout(cards)
         self.route_card = self.card(cards, 'ОБРАБОТКА', 'Проверяю серверы…')
@@ -42,11 +45,11 @@ class CloudWindow(QMainWindow):
         self.tabs = QTabWidget(); self.servers.addTab(self.tabs, 'Сервер на компьютере')
         home = self.page('Сервер на компьютере')
         title = QLabel('Основной сервер — этот компьютер'); title.setObjectName('title'); home.addWidget(title)
-        self.label(home, 'Приложение принимает задачи и выполняет запросы на компьютере. При потере связи более чем на 15 секунд новые задачи выполняет облачный резерв. После возвращения компьютера приоритет автоматически возвращается ему.')
+        self.label(home, 'ПК — основной сервер. Нет связи 15 секунд — новые запросы принимает облако.')
         self.status = QLabel('Подключение компьютера…'); home.addWidget(self.status)
         row = QHBoxLayout(); home.addLayout(row)
         self.button(row, 'Запустить на компьютере', self.start)
-        self.button(row, 'Остановить компьютер', self.stop)
+        self.button(row, 'В облако и закрыть приложение', self.quit)
         home.addWidget(QLabel('Модель для новых диалогов'))
         self.model = QComboBox(); self.model.currentIndexChanged.connect(self.refresh_efforts); home.addWidget(self.model)
         self.button(home, 'Обновить доступные модели', self.load_models)
@@ -64,6 +67,7 @@ class CloudWindow(QMainWindow):
         self.button(home,'Пароль доступа к локальной модели',lambda:self.access_password(local=True))
 
         dialogs = self.page('Диалоги')
+        self.reset_button=self.button(dialogs,'Удалить всю историю чатов бота',self.reset_dialogs)
         self.label(dialogs, 'Актуальные диалоги из общей базы. /номер или /название открывает диалог в соответствующем чате Telegram; /m меняет его модель.')
         self.label(dialogs, 'В Telegram: /l @username — только диалоги, созданные участником; /l @username ID — просмотр истории; /l @username ID 2 — следующая страница. Просмотр не меняет текущий диалог. Часть старых создателей может быть неизвестна.')
         self.button(dialogs, 'Обновить диалоги', self.load_dialogs)
@@ -73,6 +77,7 @@ class CloudWindow(QMainWindow):
         self.button(dialogs,'Показать историю выбранного чата',self.view_history)
 
         settings = self.page('Настройки')
+        main_settings=settings;settings=self.fold(main_settings,'Общая инструкция для нейросетей')
         settings.addWidget(QLabel('Общая инструкция для каждого диалога'))
         self.prompt = QTextEdit(); self.prompt.setAcceptRichText(False); self.prompt.setMinimumHeight(230); self.prompt.setEnabled(False); settings.addWidget(self.prompt)
         self.label(settings, 'Редактируйте стиль и правила ответов здесь. Сохранённый текст действует со следующего запроса во всех новых и существующих диалогах, на компьютере и в облаке. Истории чатов не объединяются; уже начатый ответ не меняется. Команды, поиск учебных заданий и ограничения инструментов добавляются приложением отдельно.')
@@ -81,8 +86,10 @@ class CloudWindow(QMainWindow):
         self.prompt_notice = QLabel('Загружаю текущий промпт…'); self.prompt_notice.setWordWrap(True); settings.addWidget(self.prompt_notice)
         self.prompt.textChanged.connect(lambda: self.prompt_notice.setText('Есть изменения. Нажмите «Сохранить промпт для всех чатов».'))
         self.prompt.setToolTip('Эта инструкция добавляется к каждому запросу на обоих серверах. История разных диалогов остаётся раздельной.')
+        settings=main_settings
         self.web = QCheckBox('Разрешить поиск в интернете'); settings.addWidget(self.web)
         self.button(settings, 'Сохранить общую инструкцию и модель', self.save_settings)
+        settings=self.fold(main_settings,'Лимиты участников')
         form = QFormLayout(); settings.addLayout(form)
         self.budget = QLineEdit('20'); self.members = QLineEdit(); self.members.setPlaceholderText('Необязательно: User ID через запятую')
         form.addRow('Сообщений участнику в сутки', self.budget); form.addRow('Дополнительные пользователи без лимита', self.members)
@@ -90,13 +97,14 @@ class CloudWindow(QMainWindow):
         self.budget.setToolTip('Общий для всех диалогов лимит каждого участника. Счётчик сохраняется при переключении серверов.')
         self.label(settings, 'Владелец освобождён от лимита. Новые участники получают лимит автоматически. Сброс — в 00:00 МСК. Команды не считаются; принятый к генерации запрос учитывается даже при ошибке или отмене.')
         self.button(settings, 'Сохранить дневные лимиты', self.save_quota)
-        self.reset_button=self.button(settings,'Удалить все диалоги и начать нумерацию с 1',self.reset_dialogs)
+        settings=main_settings
         self.label(settings,'Сброс общей истории всех пользователей этого бота. Настройки, подключения, дневник и счётчики лимитов сохраняются. Сообщения в самом Telegram не удаляются.')
         self.label(settings,'Бесплатные варианты: Cloudflare Workers AI — уже доступен без отдельного ключа; Groq и OpenRouter — с собственным API-ключом. В Telegram откройте /account. У каждого сервиса свои квоты; бесплатность поиска и фото зависит от модели.')
         from .help_view import free_api_help
         self.button(settings,'Бесплатные API: где получить ключ и как подключить',lambda:free_api_help(self))
+        # Runtime controls stay visible; detailed capability explanations are folded below.
         self.startup = QCheckBox('Запускать приложение при входе в Windows'); self.startup.setChecked(self.store.get('startup', False)); settings.addWidget(self.startup)
-        self.startup.toggled.connect(self.set_startup); settings.addStretch()
+        self.startup.toggled.connect(self.set_startup)
         self.local_ai_startup=QCheckBox('Запускать локальный сервер модели вместе с приложением')
         self.local_ai_startup.setChecked(self.store.get('local_ai_enabled',False))
         self.local_ai_startup.toggled.connect(lambda enabled:self.store.set('local_ai_enabled',enabled))
@@ -108,9 +116,10 @@ class CloudWindow(QMainWindow):
             self.runtime.local_ai.fast_mode=enabled
         self.local_fast.toggled.connect(set_fast)
         settings.addWidget(self.local_fast)
-        self.label(settings,'Быстрый режим прогревает основную 27B при запуске и сохраняет последнюю модель в RAM и видеопамяти. При смене модели или обработке фото возможна повторная загрузка. Выключите для освобождения памяти между ответами. Защита от перегрева действует и в простое. Запуск локального сервера меняется после перезапуска приложения; крестик освобождает его ресурсы.')
+        self.label(settings,'При запуске приложения веса моделей не загружаются. Кнопка загрузки заранее готовит выбранную модель; быстрый режим сохраняет её в RAM и видеопамяти между ответами. При смене модели или обработке фото возможна повторная загрузка. Защита от перегрева действует и в простое. Запуск локального сервера меняется после перезапуска приложения; крестик освобождает его ресурсы.')
         from .help_view import document_help
         self.button(settings,'Локальная Qwen: запуск, чаты, память и поиск',lambda:document_help(self,'LOCAL_AI.md','Локальная Qwen — инструкция'))
+        settings=self.fold(main_settings,'Возможности и справка')
         self.label(settings, 'ВОЗМОЖНОСТИ ОБОИХ СЕРВЕРОВ\n• Интернет: поиск и чтение доступных публичных страниц, если переключатель включён.\n• Входящие: фото, PDF и TXT до 512 КБ на файл.\n• Ответы: текст, моноширинные таблицы, простые PNG-схемы по прямой просьбе.\n• Художественная генерация изображений, голосовые, DOCX и отправка произвольных файлов пока не подключены.')
         self.label(settings, 'ПОИСК УЧЕБНЫХ ЗАДАНИЙ\nПо номеру бот сначала ищет на выбранных учебных сайтах. По умолчанию — ЕГЭ по информатике. Маленький номер может обозначать тип задания: тогда понадобится уточнить вариант или прислать условие. Недоступный сайт не означает отсутствие задания.')
         self.label(settings, 'Приоритетные источники: Решу ЕГЭ · ФИПИ · Поляков · КЕГЭ · Учи.ру · ЯКласс · Фоксфорд · ИнтернетУрок · РЭШ · Незнайка. Правило добавляется к каждому запросу обоих серверов; требуется включённый интернет.')
@@ -119,23 +128,25 @@ class CloudWindow(QMainWindow):
         self.label(reserve, 'Рекомендуем Cloudflare Workers Free как резерв для небольшой группы: бот сможет отвечать при выключенном компьютере. Нужен собственный аккаунт и отдельная установка; бесплатные квоты ограничены. GitHub сам по себе сервер не запускает.')
         self.button(reserve, 'Как установить Cloudflare и оценить бесплатные квоты', lambda: hosting_help(self))
         self.label(reserve, 'Приоритет компьютера включён постоянно. Проверка связи — каждые 5 секунд; после трёх пропусков новые запросы выполняются в облаке. Telegram и история используют общий облачный маршрутизатор, поэтому доступ к Cloudflare нужен и компьютеру.')
-        self.label(reserve, 'Закрытие окна сворачивает приложение в трей. «Выход» завершает обработчик компьютера; резерв продолжает работу. Уже начатая генерация при потере компьютера автоматически не повторяется.')
+        self.label(reserve, 'Крестик и переход в облако полностью закрывают приложение и принадлежащий ему сервер модели. Облачные подключения продолжают работать; локальные модели без ПК недоступны. Начатый ответ может прерваться и автоматически не повторяется.')
         self.label(reserve, 'В режиме резерва поддерживаются текст, интернет, фото/PDF/TXT до 512 КБ. Голосовые и DOCX пока не поддерживаются. Общие лимиты подписки ChatGPT сохраняются.')
-        self.button(reserve, 'Оставить обработку только облаку', self.stop)
+        self.button(reserve, 'Перейти в облако и закрыть приложение', self.quit)
         self.button(reserve, 'Вернуть приоритет компьютеру', self.start); reserve.addStretch()
         cloud_page = self.tabs.widget(3); self.tabs.removeTab(3); self.servers.addTab(cloud_page, 'Облачный сервер')
         cloud_content = cloud_page.widget().layout()
         self.label(cloud_content, 'Модель, усилие, интернет, общие инструкции и пользователи без лимита едины для обоих серверов.')
-        self.cloud_model = QComboBox(); self.cloud_model.setModel(self.model.model()); cloud_content.addWidget(self.cloud_model)
-        self.cloud_model.currentIndexChanged.connect(lambda i: self.model.setCurrentIndex(i))
-        self.model.currentIndexChanged.connect(lambda i: self.cloud_model.setCurrentIndex(i))
-        self.cloud_effort = QComboBox(); self.cloud_effort.setModel(self.effort.model()); cloud_content.addWidget(self.cloud_effort)
-        self.cloud_effort.currentIndexChanged.connect(lambda i: self.effort.setCurrentIndex(i))
-        self.effort.currentIndexChanged.connect(lambda i: self.cloud_effort.setCurrentIndex(i))
-        self.button(cloud_content, 'Сохранить общую модель и усилие', self.save_settings)
         self.button(cloud_content, 'Общие инструкции, интернет и пользователи', self.open_shared_settings)
         from .grades.panel import GradePanel
         self.grade_panel = GradePanel(self.runtime)
+        from .local_chat_panel import LocalChatPanel
+        self.local_chat=LocalChatPanel(self.runtime,lambda:self.prompt.toPlainText() or DEFAULT_PROMPT)
+        self.tabs.addTab(self.local_chat,'Локальный чат')
+        self.local_chat.warmed.connect(lambda:self.local_fast.setChecked(True))
+        self.local_chat.unloaded.connect(lambda:self.local_fast.setChecked(False))
+        warm_home=self.button(home,'Загрузить локальную модель в память…',self.open_local_warm)
+        home.removeWidget(warm_home);home.insertWidget(2,warm_home)
+        unload_home=self.button(home,'Выгрузить модель из памяти',self.open_local_unload)
+        home.removeWidget(unload_home);home.insertWidget(3,unload_home)
         self.grade_tab = QScrollArea(); self.grade_tab.setWidgetResizable(True); self.grade_tab.setWidget(self.grade_panel)
         self.tabs.addTab(self.grade_tab, 'Оценки')
         self.model.setToolTip('Модель для новых диалогов. Чтобы изменить существующие, отметьте флажок применения ко всем диалогам перед сохранением.')
@@ -154,6 +165,11 @@ class CloudWindow(QMainWindow):
         QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid #627690; border-radius: 4px; background: #182333; }
         QCheckBox::indicator:checked { background: #568ef0; border-color: #93bbff; }
         QStatusBar { color: #aebed3; }
+        QWidget { font-size: 13px; }
+        QLabel#title { font-size: 23px; padding-bottom: 2px; }
+        QPushButton { padding: 8px 12px; }
+        QTabBar::tab { padding: 8px 14px; }
+        QLabel#statusCard { padding: 9px 12px; min-height: 30px; }
         ''')
         self.table.setAlternatingRowColors(True)
         self.unknown_status()
@@ -169,9 +185,16 @@ class CloudWindow(QMainWindow):
 
     def page(self, title):
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
-        widget = QWidget(); layout = QVBoxLayout(widget); layout.setContentsMargins(24, 22, 24, 22); layout.setSpacing(14)
+        widget = QWidget(); layout = QVBoxLayout(widget); layout.setContentsMargins(16, 14, 16, 14); layout.setSpacing(9)
         scroll.setWidget(widget); self.tabs.addTab(scroll, title)
         return layout
+
+    @staticmethod
+    def fold(layout,title):
+        toggle=QToolButton();toggle.setText('▸ '+title);toggle.setCheckable(True);toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        body=QWidget();content=QVBoxLayout(body);content.setContentsMargins(8,6,8,8);body.hide()
+        toggle.toggled.connect(lambda opened:(body.setVisible(opened),toggle.setText(('▾ ' if opened else '▸ ')+title)))
+        layout.addWidget(toggle);layout.addWidget(body);return content
 
     @staticmethod
     def label(layout, text):
@@ -366,8 +389,18 @@ class CloudWindow(QMainWindow):
             self.status.setText('Подключаю основной сервер на компьютере…')
         except ValueError: pass
 
+    def open_local_warm(self):
+        self.servers.setCurrentIndex(0);self.tabs.setCurrentWidget(self.local_chat)
+        if self.local_chat.models.count():self.local_chat.warm_model()
+        else:
+            self.local_chat.warm_when_loaded=True;self.local_chat.load_models()
+
     def stop(self):
         self.runtime.stop(); self.status.setText('Обработчик компьютера остановлен. Через 15 секунд новые запросы принимает облако.')
+
+    def open_local_unload(self):
+        self.servers.setCurrentIndex(0);self.tabs.setCurrentWidget(self.local_chat)
+        self.local_chat.unload_model()
 
     def save_quota(self):
         try:
@@ -400,8 +433,7 @@ class CloudWindow(QMainWindow):
         self.servers.setCurrentIndex(0); self.tabs.setCurrentIndex(2)
 
     def closeEvent(self, event):
-        if not self.quitting and self.store.get('close_tray',False): self.hide(); event.ignore()
-        else: self.runtime.close(); event.accept(); QApplication.quit()
+        self.runtime.close(); self.tray.hide(); event.accept(); QApplication.quit()
 
     def quit(self):
         self.quitting = True; self.close()

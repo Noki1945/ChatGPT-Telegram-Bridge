@@ -39,7 +39,7 @@ export const normalize = x => x.normalize('NFKC').toLocaleLowerCase().trim().rep
 export function command(text) {
   if (!text.startsWith('/')) return null;
   const m=text.match(/^\/(g[1-7]|[a-z]+|\d+)(?:@\w+)?(?:\s+([\s\S]*))?$/u);
-  if (m && (/^\d+$/.test(m[1]) || /^g[1-7]$/.test(m[1]) || Object.hasOwn(MENU.PAGE_COMMANDS,m[1]) || ['r','rc','h','start','l','s','m','t','w','n','q','g','ga','gc','gu','gh','gn','gs','gm'].includes(m[1]))) return [m[1],m[2]||''];
+  if (m && (/^\d+$/.test(m[1]) || /^g[1-7]$/.test(m[1]) || Object.hasOwn(MENU.PAGE_COMMANDS,m[1]) || ['warm','r','rc','h','start','l','s','m','t','w','n','q','g','ga','gc','gu','gh','gn','gs','gm'].includes(m[1]))) return [m[1],m[2]||''];
   const [title,...parts]=text.slice(1).split('|');
   return ['title',[title.trim(),parts.join('|').trim()]];
 }

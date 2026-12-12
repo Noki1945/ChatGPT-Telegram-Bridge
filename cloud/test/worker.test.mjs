@@ -237,5 +237,17 @@ test('D1 + webhook + queue + inference + reply + deduplication',async()=>{
   assert.equal((await db.prepare('SELECT status FROM inbox WHERE id=1001').first()).status,'failed');
   assert.equal((await db.prepare('SELECT status FROM inbox WHERE id=1002').first()).status,'done');
   assert(requests.some(r=>r.url.endsWith('/sendMessage')&&r.body.text.includes('Фото 2/2')&&r.body.text.includes('second photo answer')));
+  const historyBeforeWarm=(await db.prepare('SELECT COUNT(*) n FROM messages').first()).n;
+  await mf.dispatchFetch('https://test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test-webhook','Content-Type':'application/json'},body:JSON.stringify({update_id:2001,message:{message_id:2001,chat:{id:8,type:'private'},from:{id:8},text:'/warm'}})});
+  for(let i=0;i<100;i++){if((await db.prepare('SELECT state FROM desktop_jobs WHERE id=2001').first())?.state==='ready')break;await new Promise(r=>setTimeout(r,50));}
+  const warm=await (await desktop('claim',{id:2001})).json();assert.equal(warm.kind,'local_warm');
+  const selectedWarm=await db.prepare("SELECT d.model FROM active a JOIN dialogs d ON d.id=a.dialog WHERE a.chat=8 AND a.account='user:8:local'").first();assert.equal(warm.model,selectedWarm.model);
+  await desktop('result',{id:2001,result:{text:'Модель готова'}});
+  for(let i=0;i<100;i++){if((await db.prepare('SELECT status FROM inbox WHERE id=2001').first())?.status==='done')break;await new Promise(r=>setTimeout(r,50));}
+  assert.equal((await db.prepare('SELECT COUNT(*) n FROM messages').first()).n,historyBeforeWarm);
+  assert.equal((await mf.dispatchFetch('https://test/desktop/offline',{method:'POST'})).status,401);
+  assert.equal((await desktop('offline',{})).status,200);
+  assert.equal(JSON.parse((await db.prepare("SELECT value FROM settings WHERE key='desktop_last'").first()).value),0);
+  assert.equal(JSON.parse((await db.prepare("SELECT value FROM settings WHERE key='local_ai_ready'").first()).value),false);
  }finally{await mf.dispose();}
 });

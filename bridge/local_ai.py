@@ -50,6 +50,9 @@ class LocalAIService:
             logging.getLogger('bridge').warning('Local model process job unavailable (%s, code %s); normal shutdown remains enabled',type(exc).__name__,getattr(exc,'winerror',None))
 
     async def run(self):
+        # The setup wizard may already own this engine. A second caller must
+        # neither take over its lifetime nor close it in the probe's finally.
+        if self.process is not None:return
         if not (self.root/'ollama'/'ollama.exe').is_file():return
         async with httpx.AsyncClient(timeout=3,trust_env=False) as client:
             try:
@@ -69,7 +72,7 @@ class LocalAIService:
                     await asyncio.sleep(.5)
                 else:raise RuntimeError('Local model server unavailable')
                 logging.getLogger('bridge').info('Local model server ready; fast mode: %s',self.fast_mode)
-                self.ready=(self.root/'models/manifests/registry.ollama.ai/library/qwen3.5/9b').is_file()
+                self.ready=True
                 await asyncio.Event().wait()
             except asyncio.CancelledError:raise
             except Exception as exc:
@@ -87,11 +90,18 @@ class LocalAIService:
                 await client.post(self.url+'/api/generate',json={'model':self.last_model,'keep_alive':0})
         except httpx.HTTPError:pass
         finally:
-            if self.job:
-                self.job.Close();self.job=None
-            elif self.process.poll() is None:
-                self.process.terminate()
-            self.process=None
+            self.force_close()
+
+    def force_close(self):
+        """Bounded shutdown of our process tree only, never an external Ollama."""
+        self.ready=False
+        if self.job:
+            self.job.Close();self.job=None
+        elif self.process is not None and self.process.poll() is None:
+            try:
+                subprocess.run(['taskkill','/PID',str(self.process.pid),'/T','/F'],capture_output=True,timeout=3,creationflags=subprocess.CREATE_NO_WINDOW)
+            except (OSError,subprocess.TimeoutExpired):self.process.kill()
+        self.process=None
 
     async def gpu_free_mb(self):
         def read():
@@ -142,6 +152,19 @@ class LocalAIService:
                 if not status.json().get('models'):return
         except (httpx.HTTPError,ValueError):pass
         await self.close()
+
+    async def unload_models(self):
+        """Release weights without stopping our server or touching external engines."""
+        if self.process is None or not self.ready:return False
+        async with httpx.AsyncClient(trust_env=False,timeout=30) as client:
+            status=await client.get(self.url+'/api/ps');status.raise_for_status()
+            for model in status.json().get('models',[]):
+                response=await client.post(self.url+'/api/generate',json={'model':model['name'],'keep_alive':0})
+                response.raise_for_status()
+            status=await client.get(self.url+'/api/ps');status.raise_for_status()
+            released=not status.json().get('models')
+            if released:self.gpu_layers.clear()
+            return released
 
     def ram_free_mb(self):
         import ctypes
